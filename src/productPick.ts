@@ -13,7 +13,7 @@ import type { TokenUsage } from "./tracing.js";
 
 /** One model call in a turn, as returned to test chats (`debug.calls`). */
 export interface CallRecord {
-  kind: "reply" | "jev-pick" | "haiku-pick";
+  kind: "reply" | "jev-pick" | "haiku-pick" | "jev-turn";
   model: string;
   /** Reply calls: the round within the turn (1 = first Claude call). */
   round?: number;

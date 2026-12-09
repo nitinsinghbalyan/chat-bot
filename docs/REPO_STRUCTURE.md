@@ -68,6 +68,9 @@ chat-bot/
 │   ├── app.ts           ~660  Express app: chat turn (shared), widget API (SSE), bot API (/api/v1: bot details, conversations, chat), feedback, sites, /health
 │   ├── jev.ts           ~350  Jev (TypeSafe AI) product pick: HTTP client, the Choice + companion Nouls, JevService (off / shadow / on, stats)
 │   ├── productPick.ts   ~140  Test chats only: Claude asked Jev's product question for comparison; per-call records (debug block)
+│   ├── jevEngine.ts     ~630  Jev reply engine (no LLM): login, product, spec questions, closing steps and summary from templates
+│   ├── jevTurn.ts       ~150  The engine's one Jev request per message: product, intent, language, chosen option, FAQ
+│   ├── templates.ts     ~70   The engine's replies in English and Hinglish
 │   ├── botKeys.ts        ~20  Bot API keys: generate, hash, shape check
 │   ├── claude.ts        ~370  The chat turn loop: builds per-turn blocks, streams Claude, runs tools, ends on show_options
 │   ├── tools.ts         ~370  Tool definitions and handlers: save_lead (with the completion guard `notComplete`), show_options, share_media; lead status text; summary card

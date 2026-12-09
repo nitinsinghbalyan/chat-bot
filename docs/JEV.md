@@ -65,3 +65,24 @@ Full simulated conversations (Nov 16, all five sellers, 481 chats, bot in Shadow
 - **Large, noisy state:** only what the question needs is sent.
 - **Adversarial text:** its only power is choosing a product; the server still guards prices, contacts and the enquiry steps.
 - **Hindi and Hinglish not verified by TypeSafe:** in our test set, Hinglish accuracy went up.
+
+## The Jev reply engine (no LLM)
+
+A seller can run with **no LLM at all**: `/admin` → the seller's page → **Reply engine** → *Jev only*. Haiku stays the default. It needs the KB JSON upload and `JEV_API_KEY`; without either, the seller falls back to Haiku. Code: `src/jevEngine.ts` (the turn), `src/jevTurn.ts` (the Jev request), `src/templates.ts` (the replies).
+
+Jev writes no text, so the work is split three ways:
+
+- **The server picks the step** with the same rules the Haiku bot is held to: login (mobile → OTP → name), the product, its spec questions (`planFor`: the card's must-ask specs, else the MCAT file), quantity, individual or business (+ firm), time frame, delivery city, then the summary card with "All correct" / "Change a detail".
+- **Jev reads each message** in one request (after login, unless a button was tapped or the message has no words):
+  - the product pick (`product`, `about_product`, `other_product`, as above);
+  - `intent`: answers the question, names a product, asks a question, price, delivery/payment/tax, contact, complaint, stop, other;
+  - `language`: English or Hinglish (the reply language; short answers like "Lucknow" keep the chat's language);
+  - `answer`: which option of the last question the message picks (typed answers like "for my shop" → Business);
+  - `faq`: which of the top 3 FAQ matches answers a question, or none.
+- **Code reads the digits** (Jev is weak with numbers): mobile and OTP (regex), quantity (number + the product's unit, Hindi number words too), and takes the name, firm and city as typed.
+
+**Replies** come from `src/templates.ts` in English or Hinglish. Spec questions use the seller's own card question when there is one ("Do you need a full CNC machine or a standard NC one?"), else "Which {spec} do you need?", with the spec's options as buttons. Price, delivery/tax and contact questions get the fixed guardrail line and the same question again. A question the FAQ answers gets that answer word for word; anything else is noted for the seller's team ("Our team will answer this with your enquiry") and added to the lead. When Jev can't tell 2–3 products apart, the bot asks "Which of these are you looking for?" with them as buttons. Every reply still passes the output guardrails, so no price gets through even from an FAQ.
+
+**When Jev is slow or down**, the turn still completes: word matching picks the product, buttons match exactly, and typed answers are stored as typed.
+
+The reply is the same `TurnResult` as `runTurn`'s, so the widget, the Bot API (`GET /api/v1/bots/:slug` reports `engine`), the Chats log (call kind `jev-turn`) and Langfuse (a `jev-turn` generation per message) work unchanged.

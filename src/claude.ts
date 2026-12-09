@@ -73,14 +73,14 @@ export interface TurnResult {
 }
 
 const MAX_TOOL_ROUNDS = 4;
-const MAX_HISTORY_TURNS = 40;
+export const MAX_HISTORY_TURNS = 40;
 
 export const FALLBACK_REPLY =
   "Sorry, I'm having trouble answering right now. You can leave your mobile number and our team will get back to you.";
 const REFUSAL_REPLY = "Sorry, I can't help with that here. I'm happy to help with any of our products or pass your enquiry to our team.";
-const LIMIT_REPLY = "This chat has become quite long. Please refresh the page to start a new chat, or leave your mobile number and our team will get back to you.";
+export const LIMIT_REPLY = "This chat has become quite long. Please refresh the page to start a new chat, or leave your mobile number and our team will get back to you.";
 
-function retrieve(
+export function retrieve(
   session: Session,
   catalogue: Catalogue,
   buyerText: string,

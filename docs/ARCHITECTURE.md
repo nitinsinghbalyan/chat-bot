@@ -74,6 +74,8 @@ stateDiagram-v2
 
 ## 3. One chat turn (`POST /api/chat`)
 
+`chatTurn` (`src/app.ts`) runs `runTurn` (Claude) below, or `runJevTurn` (`src/jevEngine.ts`, no LLM: Jev reads the message, the server picks the step and answers from templates) when the seller's Reply engine is set to Jev on `/admin`. Both return the same `TurnResult`. See docs/JEV.md.
+
 ```mermaid
 sequenceDiagram
   participant W as Widget

@@ -87,7 +87,7 @@ export function callStats(turns: RunTurn[]): CallStats[] {
     const replies = t.calls.filter((c) => c.kind === "reply");
     for (const c of t.calls) {
       if (c.error) continue;
-      const label = c.kind === "reply" ? "Haiku reply (one call)" : c.kind === "jev-pick" ? "Jev product pick" : "Haiku product pick (same question)";
+      const label = c.kind === "reply" ? "Haiku reply (one call)" : c.kind === "jev-pick" ? "Jev product pick" : c.kind === "jev-turn" ? "Jev turn (reply engine)" : "Haiku product pick (same question)";
       add(label, c.model, { input: c.inputTokens + (c.cacheRead ?? 0) + (c.cacheWrite ?? 0), output: c.outputTokens, cacheRead: c.kind === "reply" ? (c.cacheRead ?? 0) : undefined, latency: c.latencyMs, firstToken: c.firstTokenMs, cost: c.costUsd ?? 0 });
     }
     if (replies.length)

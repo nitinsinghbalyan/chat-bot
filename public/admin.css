@@ -417,6 +417,10 @@ table.faq-preview th, table.faq-preview td { text-align: left; vertical-align: t
 .jev-form { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
 .jev-form .kind-choice { display: flex; flex-direction: column; gap: 6px; }
 .jev-form .kind-choice .muted { font-weight: 400; }
+.engine-form { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+.engine-form .kind-choice { display: flex; flex-direction: column; gap: 6px; }
+.engine-form .kind-choice .muted { font-weight: 400; }
+.engine-jev { color: var(--primary); font-weight: 600; }
 .jev-mode { color: var(--primary); }
 .warn-text { color: var(--warn); }
 
