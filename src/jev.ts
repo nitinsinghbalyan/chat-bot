@@ -183,8 +183,8 @@ export interface JevPick {
 }
 
 /** Thresholds: a clear no / a clear yes on a Noul (the docs' companion-Noul routing). */
-const NO = 0.3;
-const YES = 0.7;
+export const NO = 0.3;
+export const YES = 0.7;
 
 /** Builds the request (the options in a shuffled order). */
 export function productRequest(model: string, input: PickInput, rng: () => number = Math.random): SystemOneRequest {
@@ -233,7 +233,14 @@ export function productRequest(model: string, input: PickInput, rng: () => numbe
 export async function pickProduct(caller: SystemOneCaller, input: PickInput, opts: { minConfidence: number; rng?: () => number }): Promise<JevPick> {
   const r = await caller.systemOne(productRequest(caller.model, input, opts.rng));
   if (!r.ok) return { decision: null, reason: "error", error: r.error, ms: r.ms };
-  const a = r.res.answers;
+  return decideProduct(input, r.res, r.ms, opts.minConfidence);
+}
+
+/** Turns the answers to the product questions (`product`, `about_product`, `other_product`) into a decision. */
+export function decideProduct(input: PickInput, res: SystemOneResponse, ms: number, minConfidence: number): JevPick {
+  const a = res.answers;
+  const opts = { minConfidence };
+  const r = { ms, res };
   const product = a.product?.type === "choice" ? a.product : null;
   const about = a.about_product?.type === "noul" ? a.about_product.noul : undefined;
   const other = a.other_product?.type === "noul" ? a.other_product.noul : undefined;
@@ -304,6 +311,18 @@ export class JevService {
   }
   mode(): JevMode {
     return this.opts.caller ? this.opts.mode() : "off";
+  }
+  /** The client, for the Jev reply engine (src/jevEngine.ts), which asks its own questions each turn. */
+  get caller(): SystemOneCaller | null {
+    return this.opts.caller;
+  }
+  /** Counts a call the reply engine made, in the admin card's stats. */
+  recordCall(ms: number, error?: string) {
+    this.stats.calls++;
+    this.stats.lastAt = new Date().toISOString();
+    this.stats.lastMs = ms;
+    this.stats.totalMs += ms;
+    if (error) (this.stats.errors++, (this.stats.lastError = error));
   }
 
   /**

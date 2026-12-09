@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type Anthropic from "@anthropic-ai/sdk";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { runTurn, type TurnResult } from "./claude.js";
+import { engineSetting, isReplyEngine, runJevTurn, type ReplyEngine } from "./jevEngine.js";
 import { buildCommit, config, paths } from "./config.js";
 import { hashBotKey, looksLikeBotKey } from "./botKeys.js";
 import type { CatalogueEntry } from "./crawler.js";
@@ -91,6 +92,12 @@ export function createApp(deps: AppDeps) {
       comparer: config.PICK_COMPARE_MODEL ? new ClaudeProductPicker(deps.client, config.PICK_COMPARE_MODEL, config.PICK_COMPARE_TIMEOUT_MS) : null,
     });
 
+  /** The seller's reply engine: Jev (no LLM) when chosen on /admin and it can run (KB JSON seller, Jev key), else Haiku. */
+  const engineFor = (seller: SellerContext): ReplyEngine => {
+    const v = db.getSetting(engineSetting(seller.config.slug));
+    return isReplyEngine(v) && v === "jev" && seller.uploaded && jev.hasKey ? "jev" : "haiku";
+  };
+
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", config.TRUST_PROXY);
@@ -163,7 +170,7 @@ export function createApp(deps: AppDeps) {
         lastExportAt: lastExportAt ?? null,
         lastExportOk: lastExportOk ?? null,
       }))(tracing.status),
-      sellers: sellers.list().map((s) => ({ slug: s.config.slug, catalogueEntries: s.catalogue.size, productCards: s.kb.productCards.length })),
+      sellers: sellers.list().map((s) => ({ slug: s.config.slug, engine: engineFor(s), catalogueEntries: s.catalogue.size, productCards: s.kb.productCards.length })),
     });
   });
 
@@ -247,32 +254,57 @@ export function createApp(deps: AppDeps) {
       tags: t.api ? (t.test ? [slug, "eval", "simulator"] : [slug, "api"]) : [slug, onPlatform ? "on-platform" : "embedded"],
       // While an OTP is expected, the buyer's message is the code.
       input: stageBefore === "otp_sent" ? OTP_MASK : text,
-      metadata: { seller: slug, chatId: session.chatId, browserSession: session.id, pageUrl: pageUrl ?? null, leadStageBefore: stageBefore, turn: session.turns + 1, prompt: promptInfo(seller), redacted: t.redacted, ...(t.api ? { source: t.test ? "simulator" : "api", ...t.api } : {}), ...(session.lead.buyerId ? { buyerId: session.lead.buyerId } : {}) },
+      metadata: { seller: slug, engine: engineFor(seller), chatId: session.chatId, browserSession: session.id, pageUrl: pageUrl ?? null, leadStageBefore: stageBefore, turn: session.turns + 1, prompt: promptInfo(seller), redacted: t.redacted, ...(t.api ? { source: t.test ? "simulator" : "api", ...t.api } : {}), ...(session.lead.buyerId ? { buyerId: session.lead.buyerId } : {}) },
     };
     const { result, traceId } = await tracing.trace("chat-turn", traceCtx, async (root) => {
-      const result = await runTurn(
-        session,
-        text,
-        {
-          client: deps.client,
-          kb: seller.kb,
-          catalogue: seller.catalogue,
-          systemPrompt: seller.systemPrompt,
-          sellerInstructions: seller.persona.user,
-          shareMedia: (ids, kinds, related) => shareMedia(seller, ids, kinds, related, { siteOrigin: onPlatform ? `${req.protocol}://${req.headers.host}` : null }),
-          saveLead: (lead) => {
-            const l = session.lead.test ? { ...lead, test: true } : lead;
-            void (l.update ? db.updateLead(l.seller, l.sessionId, l) || db.insertLead(l) : db.insertLead(l));
-          },
-          logGuardrail: (id, interventions) => db.logGuardrailEvents(slug, id, interventions),
-          trace: tracing,
-          isqs: seller.uploaded ? isqSourceFor(seller) : null,
-          faq: faqFor(seller),
-          jev,
-        },
-        { onText: t.onText ?? (() => {}) },
-        { pageUrl, pageEntry: pageEntryFor(seller, pageUrl), compare: !!t.test },
-      );
+      const share = (ids: string[], kinds: Parameters<typeof shareMedia>[2], related: boolean) => shareMedia(seller, ids, kinds, related, { siteOrigin: onPlatform ? `${req.protocol}://${req.headers.host}` : null });
+      const saveLead = (lead: Parameters<Parameters<typeof runTurn>[2]["saveLead"]>[0]) => {
+        const l = session.lead.test ? { ...lead, test: true } : lead;
+        void (l.update ? db.updateLead(l.seller, l.sessionId, l) || db.insertLead(l) : db.insertLead(l));
+      };
+      const logGuardrail = (id: string, interventions: TurnResult["interventions"]) => db.logGuardrailEvents(slug, id, interventions);
+      const pageEntry = pageEntryFor(seller, pageUrl);
+      const result =
+        engineFor(seller) === "jev"
+          ? await runJevTurn(
+              session,
+              text,
+              {
+                kb: seller.kb,
+                catalogue: seller.catalogue,
+                isqs: isqSourceFor(seller),
+                jev,
+                saveLead,
+                sellerName: seller.config.name,
+                shareMedia: share,
+                faq: faqFor(seller),
+                trace: tracing,
+                logGuardrail,
+                productChips: seller.config.chips,
+              },
+              { onText: t.onText ?? (() => {}) },
+              { pageUrl, pageEntry },
+            )
+          : await runTurn(
+              session,
+              text,
+              {
+                client: deps.client,
+                kb: seller.kb,
+                catalogue: seller.catalogue,
+                systemPrompt: seller.systemPrompt,
+                sellerInstructions: seller.persona.user,
+                shareMedia: share,
+                saveLead,
+                logGuardrail,
+                trace: tracing,
+                isqs: seller.uploaded ? isqSourceFor(seller) : null,
+                faq: faqFor(seller),
+                jev,
+              },
+              { onText: t.onText ?? (() => {}) },
+              { pageUrl, pageEntry, compare: !!t.test },
+            );
       const chat = addChatUsage(session, result);
       root.update({
         output: {
@@ -457,7 +489,7 @@ export function createApp(deps: AppDeps) {
     const caller = apiCaller(req, res);
     if (!caller) return;
     const { seller, key } = caller;
-    res.json({ slug: seller.config.slug, name: seller.config.name, sellerId: exportSellerId(seller), greeting: introFor(seller.config.name), demoOtp: config.DEMO_OTP, keyKind: key.kind });
+    res.json({ slug: seller.config.slug, name: seller.config.name, sellerId: exportSellerId(seller), greeting: introFor(seller.config.name), demoOtp: config.DEMO_OTP, keyKind: key.kind, engine: engineFor(seller) });
   });
 
   /**

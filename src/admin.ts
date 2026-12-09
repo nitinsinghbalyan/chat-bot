@@ -21,6 +21,7 @@ import { mountChats } from "./adminChats.js";
 import { backupName, RESTORE_LIMIT_BYTES, stageRestore, writeBackup } from "./backup.js";
 import { buildCommit, paths } from "./config.js";
 import { isJevMode, JEV_MODE_SETTING, type JevMode, type JevService } from "./jev.js";
+import { engineSetting, isReplyEngine, type ReplyEngine } from "./jevEngine.js";
 import { langfuseSessionUrl, type ConnectionTest, type TracingStatus } from "./tracing.js";
 
 /** Maximum characters for each brand persona prompt. */
@@ -635,7 +636,7 @@ export function mountAdmin(app: Express, d: AdminDeps) {
     const st = sellerStats(s, leads);
     const [updated, sub, title] = u ? [ago(u.uploadedAt), "JSON upload", fmtIST(u.uploadedAt)] : s.crawledAt ? [ago(s.crawledAt), "Crawled", fmtIST(s.crawledAt)] : ["Not crawled", "", ""];
     return `<div class="srow" id="seller-${slug}" data-search="${esc(`${s.config.name} ${s.config.slug}`.toLowerCase())}" data-crawl="${crawlKey(s)}" data-persona="${personaKey(persona)}">
-  <div class="who"><span class="avatar" aria-hidden="true">${initialOf(s)}</span><div class="who-text"><a href="/admin/sellers/${slug}">${esc(s.config.name)}</a><span class="small">${slug} · ${sourceLabel(s)}</span></div></div>
+  <div class="who"><span class="avatar" aria-hidden="true">${initialOf(s)}</span><div class="who-text"><a href="/admin/sellers/${slug}">${esc(s.config.name)}</a><span class="small">${slug} · ${sourceLabel(s)}${engineOf(s) === "jev" ? ' · <span class="engine-jev">Jev engine</span>' : ""}</span></div></div>
   ${sellerBadges(s, st, persona)}
   <a class="n" href="/admin/leads?seller=${slug}" data-label="Leads" title="Leads">${st.leads}</a>
   <span class="n" data-label="Products">${st.products}</span>
@@ -742,6 +743,7 @@ ${s.source === "admin" ? `<form method="post" action="/admin/sellers/${slug}/del
     if (q("kb")) return `<div class="flash ok">✓ The knowledge base was updated.</div>`;
     if (q("crawl")) return `<div class="flash ok">Re-crawl started. It takes a few minutes; refresh this page to see the result.</div>`;
     if (q("key") === "revoked") return `<div class="flash ok">✓ Key revoked.</div>`;
+    if (q("engine")) return `<div class="flash ok">✓ Reply engine set to ${engineOf(s) === "jev" ? "Jev only" : "Haiku"}.</div>`;
     const kind = q("file");
     if (kind && isSellerFileKind(kind)) {
       const present = !!s.files[FILE_KEY[kind]];
@@ -764,7 +766,7 @@ ${sellerFlash(s, req.query)}
 ${summaryCard(s, st, persona)}
 <div class="cols">
   <div class="cols-main">${kbCard(s)}${filesCard(s)}${mappingCard(s)}${catalogueCard(s, st)}</div>
-  <aside class="cols-aside">${keysCard(s, origin, st.keys)}${personaCard(s, persona)}${dangerCard(s)}</aside>
+  <aside class="cols-aside">${engineCard(s)}${keysCard(s, origin, st.keys)}${personaCard(s, persona)}${dangerCard(s)}</aside>
 </div>
 <p class="note">Bot slug <code>${slug}</code> · website <a href="/s/${slug}/" target="_blank" rel="noopener">/s/${slug}/</a></p>
 ${VIEWER_DIALOG}
@@ -1072,6 +1074,46 @@ ${DROPZONE_SCRIPT}
     for (const f of ["xlsx", "csv"] as const) fs.rmSync(faq.pathFor(f), { force: true });
     faq.set(null);
     res.redirect(303, "/admin/prompts#faq");
+  });
+
+  // ---- Reply engine (src/jevEngine.ts): Haiku, or Jev with template replies ----
+
+  /** A seller's reply engine; Haiku unless Jev was chosen and can run (KB JSON seller, Jev key). */
+  function engineOf(s: SellerContext): ReplyEngine {
+    const v = db.getSetting(engineSetting(s.config.slug));
+    return isReplyEngine(v) && v === "jev" && s.uploaded && d.jev?.hasKey ? "jev" : "haiku";
+  }
+
+  /** The Reply engine card on the seller page: who writes the bot's replies. */
+  function engineCard(s: SellerContext): string {
+    const slug = esc(s.config.slug);
+    const current = engineOf(s);
+    const blocked = !s.uploaded ? "Needs the knowledge base JSON." : !d.jev?.hasKey ? "Needs a Jev key on the server (JEV_API_KEY)." : "";
+    const option = (value: ReplyEngine, label: string, desc: string) =>
+      `<label class="check"><input type="radio" name="engine" value="${value}"${current === value ? " checked" : ""}${value === "jev" && blocked ? " disabled" : ""}> ${label} <span class="muted">· ${desc}</span></label>`;
+    return `<section class="card card-aside" id="engine">
+  <div class="card-head"><div><h2>Reply engine</h2></div>${badge(current === "jev" ? "Jev only" : "Haiku", current === "jev" ? "info" : "")}</div>
+  <p class="card-desc">Who writes this bot's replies. <b>Jev only</b> uses no LLM: Jev reads each message and the bot answers from fixed English or Hinglish replies, built from the seller's products and spec questions.</p>
+  <form class="engine-form" method="post" action="/admin/sellers/${slug}/engine">
+    <div class="kind-choice" role="radiogroup" aria-label="Reply engine">
+      ${option("haiku", "Haiku", "Claude writes each reply")}
+      ${option("jev", "Jev only", "no LLM; template replies")}
+    </div>
+    <button class="btn small primary" type="submit">Save</button>
+    ${blocked ? `<p class="small muted">${esc(blocked)}</p>` : ""}
+  </form>
+</section>`;
+  }
+
+  app.post("/admin/sellers/:seller/engine", requireAdmin, sameOriginPost, express.urlencoded({ extended: false, limit: "1kb" }), (req, res) => {
+    const s = sellers.get(String(req.params.seller));
+    if (!s) return notFound(res);
+    const engine = String((req.body as Record<string, unknown>)?.engine ?? "");
+    if (!isReplyEngine(engine)) return void res.status(400).send(shell("Reply engine", `<div class="panel empty">Choose Haiku or Jev only. <a href="/admin/sellers/${esc(s.config.slug)}#engine">Back</a></div>`));
+    if (engine === "jev" && (!s.uploaded || !d.jev?.hasKey)) return void res.status(400).send(shell("Reply engine", `<div class="panel empty">Jev only needs the knowledge base JSON and a Jev key. <a href="/admin/sellers/${esc(s.config.slug)}#engine">Back</a></div>`));
+    db.setSetting(engineSetting(s.config.slug), engine);
+    console.log(`[engine] ${s.config.slug} replies with ${engine}`);
+    res.redirect(303, `/admin/sellers/${encodeURIComponent(s.config.slug)}?engine=saved#engine`);
   });
 
   // ---- Jev product pick (src/jev.ts) ----

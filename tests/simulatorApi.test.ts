@@ -113,6 +113,7 @@ describe("simulator API", () => {
       greeting: "Welcome to Alpha Presses. Please share your 10-digit mobile number to get started.",
       demoOtp: "12345",
       keyKind: "test",
+      engine: "haiku",
     });
     // Callable from a browser on any site, since the key is the auth.
     const pre = await fetch(`${base}/api/v1/bots/${ALPHA}/chat`, { method: "OPTIONS", headers: { Origin: "https://auditor.example", "Access-Control-Request-Headers": "x-bot-key" } });

@@ -43,7 +43,22 @@ export interface LeadState {
   buyerId?: string;
   /** True once a lead row exists. A chat opened with a verified buyer is "captured" before its first save_lead. */
   saved?: boolean;
+  // ---- Jev reply engine (src/jevEngine.ts) ----
+  /** What the bot asked last, so the next message is read as its answer. */
+  pendingStep?: PendingStep;
+  /** The buyer's spec answers, by question label, in the order given. */
+  specs?: Array<{ label: string; value: string }>;
+  /** The language the bot replies in: the buyer's own (English or Hinglish). */
+  language?: "en" | "hinglish";
+  /** Questions and remarks the bot couldn't answer, passed to the seller's team with the enquiry. */
+  notes?: string[];
 }
+
+/** A step the Jev reply engine asked the buyer about. */
+export type PendingStep =
+  | { kind: "isq"; question: string; options: string[] }
+  | { kind: "pick"; options: string[]; places: Array<{ category: string; mcatId: string | null; cardId?: string | null }> }
+  | { kind: "product" | "quantity" | "buyerType" | "firm" | "timeframe" | "city" | "confirm" | "change" | "done"; options?: string[] };
 
 /** Running totals for one chat: every Claude call's tokens and cost, for the Langfuse chat cost score. */
 export interface ChatUsage {
