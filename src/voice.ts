@@ -76,22 +76,30 @@ const DIGIT_WORDS: Record<string, string> = {
   one: "1", ek: "1", two: "2", do: "2", three: "3", teen: "3", four: "4", char: "4", chaar: "4",
   five: "5", paanch: "5", panch: "5", six: "6", chhe: "6", che: "6", chah: "6", seven: "7", saat: "7",
   eight: "8", aath: "8", nine: "9", nau: "9", no: "9",
+  // Hindi script: an agent set to Hindi may transcribe the caller in Devanagari.
+  "शून्य": "0", "एक": "1", "दो": "2", "तीन": "3", "चार": "4", "पांच": "5", "पाँच": "5",
+  "छह": "6", "छः": "6", "छे": "6", "छै": "6", "सात": "7", "आठ": "8", "नौ": "9",
 };
+const REPEAT_WORDS: Record<string, number> = { double: 2, triple: 3, "डबल": 2, "ट्रिपल": 3 };
+
+/** Devanagari numerals (०–९) as ASCII digits, so "९८७६…" reads as a number everywhere. */
+export function asciiDigits(text: string): string {
+  return text.replace(/[\u0966-\u096F]/g, (c) => String(c.charCodeAt(0) - 0x0966));
+}
 
 /**
  * A mobile number or OTP said as words ("nine eight seven six…", "double five", "ek do teen char
- * paanch") → digits. Only when the message is mostly number words, so "do you have two" stays as is.
+ * paanch", "नौ आठ सात…", "९८७६…") → digits. Only when the message is mostly number words, so "do you have two" stays as is.
  */
 export function spokenDigits(text: string): string {
-  const tokens = text.toLowerCase().split(/[\s,.-]+/).filter(Boolean);
-  const isNum = (t: string) => t in DIGIT_WORDS || /^\d+$/.test(t) || t === "double" || t === "triple";
+  const tokens = asciiDigits(text).toLowerCase().split(/[\s,.\-।]+/).filter(Boolean);
+  const isNum = (t: string) => t in DIGIT_WORDS || /^\d+$/.test(t) || t in REPEAT_WORDS;
   const numeric = tokens.filter(isNum).length;
-  if (numeric < 4 || numeric / tokens.length < 0.7) return text;
+  if (numeric < 4 || numeric / tokens.length < 0.7) return asciiDigits(text);
   let out = "";
   let repeat = 1;
   for (const t of tokens) {
-    if (t === "double") repeat = 2;
-    else if (t === "triple") repeat = 3;
+    if (t in REPEAT_WORDS) repeat = REPEAT_WORDS[t];
     else if (t in DIGIT_WORDS || /^\d+$/.test(t)) {
       out += (DIGIT_WORDS[t] ?? t).repeat(repeat);
       repeat = 1;
@@ -244,7 +252,7 @@ export function mountVoice(app: Express, d: VoiceDeps) {
       }
       // While logging in, a number said as words ("nine eight seven…") is the mobile or the OTP.
       const stage = session.lead.stage;
-      const text = stage === "none" || stage === "otp_sent" || stage === "locked" ? spokenDigits(raw) : raw;
+      const text = stage === "none" || stage === "otp_sent" || stage === "locked" ? spokenDigits(raw) : asciiDigits(raw);
       const input = checkInput(text);
       if (!input.ok) {
         say(hinglish ? "Maaf kijiye, kripya dobara boliye." : "Sorry, could you say that again?");

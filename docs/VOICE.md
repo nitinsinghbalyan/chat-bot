@@ -20,7 +20,7 @@ Every call is in `/admin/chats` under **Voice call**, and in Langfuse with the t
 
 ## Rules on a call (decided Dec 9)
 
-- **Login is the same as the widget:** the bot asks for the mobile number and sends the OTP (demo `12345`). The caller says both; numbers said as words ("nine eight seven…", "ek do teen…", "double five") are read as digits.
+- **Login is the same as the widget:** the bot asks for the mobile number and sends the OTP (demo `12345`). The caller says both; numbers said as words ("nine eight seven…", "ek do teen…", "double five") are read as digits, also in Hindi script ("नौ आठ सात…", "डबल पांच", "९८७६…") for an agent set to Hindi.
 - **Price:** on a call only, the bot may say a product's **listed rate as indicative** ("listed at ₹ 4,50,000 per piece; it's indicative, our team confirms the final quote").
   - The rate comes from the seller's export (`price_text`), and the output guardrail lets through only those listed amounts.
   - Never a discount, a competitor match, a rate lock, a GST rate or a total.
@@ -31,23 +31,23 @@ Every call is in `/admin/chats` under **Voice call**, and in Langfuse with the t
 
 1. Upload the seller's export on `/admin` (**+ Add seller**), as for any seller. Seller files are never committed to the repo.
 2. On the seller's page, in the **Bot API** card, generate a **Live** key. It is shown once; copy it straight into ElevenLabs in step 3, and never paste it into a chat.
-3. In ElevenLabs (elevenlabs.io → Agents), create an agent and set:
+3. In ElevenLabs (elevenlabs.io → Agents), create an agent (or open one) and set, on the agent page:
 
    | Setting | Value |
    |---|---|
-   | LLM | **Custom LLM** |
-   | Server URL | `https://<your host>/api/v1/bots/<slug>/voice/v1`: the **Voice calls** card on the seller's page shows the exact URL. ElevenLabs adds `/chat/completions`; the server also accepts the URL without `/v1`. |
-   | Model ID | `seller-bot` (any value works; the server echoes it) |
-   | API key | a new **secret** holding the Live key from step 2. ElevenLabs sends it as `Authorization: Bearer …` |
-   | Custom LLM extra body | **on**. The page passes the session id this way; without it every turn is refused with HTTP 400 |
-   | Authentication (Security) | **on**, so calls start only from a signed URL issued by this server |
-   | Language | English. Add Hindi as an additional language if the seller's buyers speak Hindi or Hinglish (the bot replies in the buyer's language) |
-   | First message | "Welcome to <seller>. Please tell me your 10-digit mobile number to get started." If left empty, the server says this itself on the first turn |
-   | System prompt | not used: this bot's own prompts apply. Leave a one-line description |
-   | Voice | any voice the seller likes |
+   | System prompt | not used: this bot's own prompts apply. Replace any template persona with one line, e.g. "Sales assistant for <seller>." |
+   | First message | "Welcome to <seller>. Please tell me your 10-digit mobile number to get started." No tags like `[warmly]`. If left empty, the server says this itself on the first turn |
+   | Voice mode | **Custom**. Realtime is speech-to-speech and skips this bot |
+   | Voices | any voice the seller likes |
+   | Language | English, or **Hindi with Hinglish Mode** for Indian buyers (the bot replies in the buyer's language; Hindi-script numbers are read at login) |
+   | LLM | click the LLM box (it shows the current model) and pick **Custom LLM** from the list. Then: |
+   | → Server URL | `https://<your host>/api/v1/bots/<slug>/voice/v1`: the **Voice calls** card on the seller's page shows the exact URL. ElevenLabs adds `/chat/completions`; the server also accepts the URL without `/v1` |
+   | → Model ID | `seller-bot` (any value works; the server echoes it) |
+   | → API key | a new **secret** holding the Live key from step 2. ElevenLabs sends it as `Authorization: Bearer …` |
+   | Security (side menu: the panel icon left of the agent name) | **Enable authentication** on, so calls start only from a signed URL issued by this server. Under overrides, turn on **Custom LLM extra body**: the page passes the session id this way, and without it every turn is refused with HTTP 400. If it isn't under Security, look under Advanced or next to the Custom LLM fields |
 
-   The labels above are from ElevenLabs' docs as read on 9 Dec 2026; the UI may word them slightly differently.
-4. Copy the agent's id (`agent_…`) into the **Voice calls** card on the seller's page and save. The **Talk to us** button appears on the seller's pages once the server has `ELEVENLABS_API_KEY`.
+   Then click **Publish** (top right); changes aren't live until published. The labels above are from the agent page as seen on 9 Dec 2026; ElevenLabs may move them.
+4. Copy the agent's id (`agent_…`, in the browser's address bar on the agent page) into the **Voice calls** card on the seller's page and save. The **Talk to us** button appears on the seller's pages once the server has `ELEVENLABS_API_KEY`.
 
 To turn calls off for a seller, clear the agent id and save.
 
