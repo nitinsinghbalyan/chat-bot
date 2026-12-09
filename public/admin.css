@@ -307,6 +307,8 @@ dl.kv { margin: 0; display: grid; grid-template-columns: 88px minmax(0, 1fr); ga
 dl.kv dt { color: var(--muted-2); }
 dl.kv dd { margin: 0; min-width: 0; }
 dl.kv code { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+/* Voice card: values to copy into ElevenLabs are shown whole. */
+dl.voice-kv code { white-space: normal; overflow-wrap: anywhere; user-select: all; }
 .keys { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .keys li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
 .keys li.revoked { opacity: 0.55; }

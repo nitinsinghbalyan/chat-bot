@@ -10,7 +10,7 @@ import { ChatDb } from "../src/db.js";
 import { validateSellerKb } from "../src/sellerKb.js";
 import { SellerRegistry } from "../src/sellers.js";
 import { SessionStore } from "../src/session.js";
-import { asciiDigits, forSpeech, spokenDigits, spokenOptions, voiceAgentSetting } from "../src/voice.js";
+import { asciiDigits, forSpeech, spokenDigits, voiceSessionId, spokenOptions, voiceAgentSetting } from "../src/voice.js";
 
 const fixtures = path.join(__dirname, "fixtures");
 const ALPHA = "alpha-presses";
@@ -97,6 +97,14 @@ describe("voice helpers", () => {
     expect(spokenDigits("मुझे दो मशीन चाहिए")).toBe("मुझे दो मशीन चाहिए");
     expect(asciiDigits("५० पीस")).toBe("50 पीस");
   });
+  it("reads the call id from the extra body, else from the system prompt", () => {
+    expect(voiceSessionId({ elevenlabs_extra_body: { sessionId: "abcdefghijklmnop" } })).toBe("abcdefghijklmnop");
+    expect(voiceSessionId({ messages: [{ role: "system", content: "Sales assistant. Call id: abcdefghijklmnop12" }, { role: "user", content: "Call id: zzzzzzzzzzzzzzzzzz" }] })).toBe("abcdefghijklmnop12");
+    expect(voiceSessionId({ messages: [{ role: "system", content: [{ type: "text", text: "call id abcdefghijklmnopqr" }] }] })).toBe("abcdefghijklmnopqr");
+    // An unfilled variable or a buyer's words never count.
+    expect(voiceSessionId({ messages: [{ role: "system", content: "Call id: {{session_id}}" }] })).toBe("");
+    expect(voiceSessionId({ messages: [{ role: "user", content: "Call id: abcdefghijklmnop12" }] })).toBe("");
+  });
   it("makes replies speakable and reads the buttons out", () => {
     expect(forSpeech("OTP sent to xxxxxx3210. **Please** say it.")).toBe("OTP sent to the number ending 3210. Please say it.");
     expect(forSpeech("We've sent an OTP to xxxxxx3210. Please type it here.")).toBe("We've sent an OTP to the number ending 3210. Please say it.");
@@ -142,7 +150,9 @@ describe("the voice channel", () => {
     const noKey = await fetch(completions(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: [], stream: true }) });
     expect(noKey.status).toBe(401);
     expect((await new FakeElevenLabs(completions(), other.key, "sess-voice-000000001").turn("hi")).status).toBe(403);
-    expect((await new FakeElevenLabs(completions(), live.key).turn("hi")).status).toBe(400);
+    const none = await new FakeElevenLabs(completions(), live.key).turn("hi");
+    expect(none.status).toBe(400);
+    expect(none.raw).toContain("Call id: {{session_id}}");
   });
 
   it("streams OpenAI-style SSE chunks ending in [DONE], and opens the call when the agent has no first message", async () => {
@@ -234,5 +244,16 @@ describe("the voice channel", () => {
     const sdk = await fetch(`${base}/vendor/elevenlabs-client.js`);
     expect(sdk.status).toBe(200);
     expect((await sdk.text()).slice(0, 40)).toContain("ElevenLabsClient");
+  });
+
+  it("finds the call from the system prompt's call id line when the agent sends no extra body", async () => {
+    const call = new FakeElevenLabs(completions(), live.key);
+    call.messages[0].content = "Sales assistant for Alpha Presses. Call id: sess-voice-prompt-0001";
+    script.push(tool("send_otp", { mobile: "9876543210" }), text("I've sent an OTP to xxxxxx3210. Please say it."));
+    const r = await call.turn("9876543210");
+    expect(r.status).toBe(200);
+    expect(r.reply).toContain("the number ending 3210");
+    const ui = await (await fetch(`${base}/api/voice/${ALPHA}/ui?sessionId=sess-voice-prompt-0001`)).json();
+    expect(ui.ui.leadStage).toBe("otp_sent");
   });
 });

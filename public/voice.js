@@ -177,6 +177,8 @@
           return sdk.Conversation.startSession({
             signedUrl: s.signedUrl,
             customLlmExtraBody: { sessionId: s.sessionId, seller: slug },
+            // Fills "Call id: {{session_id}}" in the agent's system prompt, so each turn names its call.
+            dynamicVariables: { session_id: s.sessionId },
             onConnect: function () {
               setStatus("Connected · listening", true);
               startPolling();
