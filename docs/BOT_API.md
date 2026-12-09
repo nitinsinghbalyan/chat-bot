@@ -54,6 +54,8 @@ curl --location 'https://<base>/api/v1/bots/jayshree-machinetools' \
 }
 ```
 
+The same keys also authenticate the voice channel's Custom LLM endpoint (`Authorization: Bearer <key>`), see docs/VOICE.md.
+
 `engine` is who writes the replies: `haiku`, or `jev` (no LLM: Jev reads each message and the bot answers from fixed English or Hinglish replies; docs/JEV.md). The request and reply format is the same either way.
 
 Show `greeting` as the bot's first message: it asks for the buyer's mobile number (the buyer logs in first) and has no buttons. If you start the conversation with a verified buyer (call 2), the bot skips the login and its first reply moves straight to the product. `sellerId` is `null` when the seller has no uploaded export. No SMS gateway is connected yet, so when the bot asks for an OTP the code is always `demoOtp`.

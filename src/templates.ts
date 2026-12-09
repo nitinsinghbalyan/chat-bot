@@ -36,6 +36,7 @@ const T = {
   allCorrect: { en: "Thank you, {name}! Our team will contact you soon.", hinglish: "Dhanyavaad {name} ji! Hamari team jaldi aapse sampark karegi." },
   askChange: { en: "Which detail would you like to change?", hinglish: "Kaunsi detail badalni hai?" },
   done: { en: "Your enquiry is with our team. Is there anything else I can help with?", hinglish: "Aapki enquiry hamari team ke paas hai. Aur kuch madad chahiye?" },
+  priceListed: { en: "Our listed rate for {product} is {price}. It's indicative; our team will confirm your final quote.", hinglish: "{product} ka listed rate {price} hai. Yeh indicative hai, final quote hamari team degi." },
   price: { en: "Prices are confirmed by our team, who will share a quote for your exact requirement.", hinglish: "Price hamari team aapki requirement ke hisaab se quote karke batayegi." },
   terms: { en: "Our team will confirm delivery, freight, payment and tax details with you.", hinglish: "Delivery, freight, payment aur tax ki details hamari team aapse confirm karegi." },
   contact: { en: "Our team will contact you on {mobile}.", hinglish: "Hamari team aapko {mobile} par contact karegi." },

@@ -95,7 +95,7 @@ describe("chats log", () => {
     const [turn] = db.chatTurns(test.chatId);
     expect(turn).toMatchObject({ turn: 1, buyer: "need a press brake", reply: "Which tonnage?", chips: ["60 T", "100 T"] });
     expect(turn!.calls).toEqual([expect.objectContaining({ kind: "reply", model: "claude-haiku-5-5", inputTokens: 100, cacheRead: 4000 })]);
-    expect(db.chatCounts()).toEqual({ website: 1, embedded: 0, api: 1, test: 1 });
+    expect(db.chatCounts()).toEqual({ website: 1, embedded: 0, api: 1, voice: 0, test: 1 });
     expect(db.chatRuns()).toEqual([expect.objectContaining({ runId: "run-9", chats: 1, turns: 1 })]);
     // A mobile number the buyer types is stored masked.
     await say("my number is 98765 43210", keys.test.key, "sim-run-0002");

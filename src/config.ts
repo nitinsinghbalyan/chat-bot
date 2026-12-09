@@ -70,6 +70,12 @@ const schema = z.object({
   // 0.5 won the threshold sweep on the sellers' test cases (Nov 16): more right picks, no more wrong ones.
   JEV_MIN_CONFIDENCE: z.coerce.number().min(0).max(1).default(0.5),
   LANGFUSE_ENVIRONMENT: optional(z.string().regex(/^[a-z0-9_-]{1,40}$/, "use lowercase letters, digits, - or _")),
+  /**
+   * ElevenLabs Agents for the voice channel (docs/VOICE.md): the server asks ElevenLabs for a signed
+   * call URL with this key, so the agent can stay private. Voice is off without it.
+   */
+  ELEVENLABS_API_KEY: optional(z.string()),
+  ELEVENLABS_BASE_URL: z.string().url().default("https://api.elevenlabs.io"),
 });
 
 /** Keys pasted with a stray space or newline are rejected by Langfuse, so trim them. */
@@ -79,6 +85,7 @@ export const config = schema.parse({
   ...process.env,
   LANGFUSE_PUBLIC_KEY: trimmed(process.env.LANGFUSE_PUBLIC_KEY),
   JEV_API_KEY: trimmed(process.env.JEV_API_KEY) ?? trimmed(process.env.TYPESAFE_API_KEY),
+  ELEVENLABS_API_KEY: trimmed(process.env.ELEVENLABS_API_KEY),
   LANGFUSE_SECRET_KEY: trimmed(process.env.LANGFUSE_SECRET_KEY),
   // Langfuse's own docs also use LANGFUSE_HOST and LANGFUSE_BASEURL for this.
   LANGFUSE_BASE_URL: trimmed(process.env.LANGFUSE_BASE_URL) ?? trimmed(process.env.LANGFUSE_HOST) ?? trimmed(process.env.LANGFUSE_BASEURL),

@@ -75,6 +75,18 @@ export interface TurnResult {
 const MAX_TOOL_ROUNDS = 4;
 export const MAX_HISTORY_TURNS = 40;
 
+/** The rules for a voice call (docs/VOICE.md), added to the turn as an operator note. */
+export const VOICE_NOTE = [
+  "This is a live voice call: the buyer hears your reply spoken aloud and speaks theirs (digits may arrive as words).",
+  "Write plain spoken sentences, one or two short ones: no lists, markdown, links, emojis or symbols.",
+  "When you call show_options, don't list the options in your reply: they are read out after it and shown beside the call.",
+  "Price on this call (replaces guardrail G1 here only): when the buyer asks, you may say a product's listed price from <seller_catalogue> (\"Listed price (indicative; voice calls only)\"), saying it is indicative and that our team confirms the final quote.",
+  "Never give a discount, match a competitor's price, lock a rate, state a GST rate or a total, or give a price that isn't listed.",
+].join(" ");
+
+/** The listed prices of the catalogue entries this chat has seen: the only amounts a voice reply may say. */
+export const listedPrices = (session: Session): string[] => [...session.seenCatalogue.values()].map((e) => e.price_text ?? "").filter(Boolean);
+
 export const FALLBACK_REPLY =
   "Sorry, I'm having trouble answering right now. You can leave your mobile number and our team will get back to you.";
 const REFUSAL_REPLY = "Sorry, I can't help with that here. I'm happy to help with any of our products or pass your enquiry to our team.";
@@ -173,7 +185,7 @@ export async function runTurn(
   buyerText: string,
   deps: ChatDeps,
   cb: TurnCallbacks = {},
-  opts: { pageUrl?: string; pageEntry?: CatalogueEntry | null; compare?: boolean } = {},
+  opts: { pageUrl?: string; pageEntry?: CatalogueEntry | null; compare?: boolean; voice?: boolean } = {},
 ): Promise<TurnResult> {
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   const calls: CallRecord[] = [];
@@ -210,9 +222,9 @@ export async function runTurn(
   const userContent = renderUserPrompt({
     currentPage: opts.pageEntry ? `${opts.pageEntry.title} (${opts.pageEntry.url})` : undefined,
     leadStatus: describeLeadStatus(session.lead, isqs),
-    catalogue: formatCatalogueHits(hits),
+    catalogue: formatCatalogueHits(hits, { listedPrices: opts.voice }),
     buyerMessage: buyerText,
-    operatorNotes: session.pendingNotes,
+    operatorNotes: opts.voice ? [...session.pendingNotes, VOICE_NOTE] : session.pendingNotes,
     sellerInstructions: deps.sellerInstructions,
     faq: formatFaqHits(faqHits),
     specQuestions: turnPlan ? specQuestionsText(turnPlan, session.lead.askedIsqs) : undefined,
@@ -222,8 +234,9 @@ export async function runTurn(
   const messages = withBuyerTurn(session.messages, userContent);
 
   const filter = new OutputFilter({
-    // Guardrail 1: the bot never states a price, so no amount is ever allowed through.
-    allowedPrices: [],
+    // Guardrail 1: the bot never states a price, so no amount is ever allowed through; on a voice
+    // call only the seller's listed rates may be said (as indicative).
+    allowedPrices: opts.voice ? listedPrices(session) : [],
     allowedPhones: [...deps.kb.allowedPhones, ...(session.lead.mobile ? [session.lead.mobile] : [])],
     allowedDomains: deps.kb.allowedDomains,
   });

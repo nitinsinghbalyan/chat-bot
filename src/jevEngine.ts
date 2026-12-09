@@ -10,7 +10,7 @@
  */
 import type { Catalogue } from "./catalogue.js";
 import type { CatalogueEntry } from "./crawler.js";
-import { FALLBACK_REPLY, LIMIT_REPLY, MAX_HISTORY_TURNS, retrieve, type AskFor, type TurnResult } from "./claude.js";
+import { FALLBACK_REPLY, LIMIT_REPLY, listedPrices, MAX_HISTORY_TURNS, retrieve, type AskFor, type TurnResult } from "./claude.js";
 import type { FaqIndex } from "./faq.js";
 import { OutputFilter, REPLACEMENTS, type Intervention } from "./guardrails.js";
 import { currentPlan, pendingQuestions, setPlace, updateCategory, type IsqSource, type Place } from "./isqTracker.js";
@@ -163,7 +163,7 @@ export async function runJevTurn(
   buyerText: string,
   deps: JevEngineDeps,
   cb: { onText?: (text: string) => void } = {},
-  opts: { pageUrl?: string; pageEntry?: CatalogueEntry | null } = {},
+  opts: { pageUrl?: string; pageEntry?: CatalogueEntry | null; voice?: boolean } = {},
 ): Promise<TurnResult> {
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   const calls: CallRecord[] = [];
@@ -172,7 +172,8 @@ export async function runJevTurn(
   const lead = session.lead;
   const src = deps.isqs;
   const trace = deps.trace ?? noTracing;
-  const filter = new OutputFilter({ allowedPrices: [], allowedPhones: [...deps.kb.allowedPhones, ...(lead.mobile ? [lead.mobile] : [])], allowedDomains: deps.kb.allowedDomains });
+  // On a voice call the seller's listed rates may be said, as indicative (docs/VOICE.md); never elsewhere.
+  const filter = new OutputFilter({ allowedPrices: opts.voice ? listedPrices(session) : [], allowedPhones: [...deps.kb.allowedPhones, ...(lead.mobile ? [lead.mobile] : [])], allowedDomains: deps.kb.allowedDomains });
   const result = (text: string, askFor: AskFor, rest: Partial<TurnResult> = {}): TurnResult => ({ text, askFor, chips: [], cards: [], interventions: filter.interventions, usage, costUsd, costKnown: true, calls, product, ...rest });
 
   if (session.turns >= MAX_HISTORY_TURNS) {
@@ -305,7 +306,7 @@ export async function runJevTurn(
     }
 
     if (converse) {
-      const out = await converseTurn({ session, buyerText, deps, hits, ownHits, pageEntry: opts.pageEntry ?? null, afterLogin, lang, parts, cards, save, showProduct, calls, product, trace });
+      const out = await converseTurn({ session, buyerText, deps, hits, ownHits, pageEntry: opts.pageEntry ?? null, afterLogin, lang, parts, cards, save, showProduct, calls, product, trace, voice: !!opts.voice });
       chips = out.chips;
       summary = out.summary;
       usage.input += out.tokens.input;
@@ -344,6 +345,8 @@ export async function runJevTurn(
 }
 
 interface ConverseCtx {
+  /** A voice call: a price question may get the current product's listed rate, as indicative. */
+  voice: boolean;
   session: Session;
   buyerText: string;
   deps: JevEngineDeps;
@@ -505,9 +508,11 @@ async function converseTurn(c: ConverseCtx): Promise<{ chips: string[]; summary?
   // ---- what else the message asks ----
   if (!c.afterLogin && !tapped && !(answers && intent === "answer")) {
     switch (intent) {
-      case "price":
-        parts.push(say("price", lang()));
+      case "price": {
+        const listed = c.voice ? listedPriceOf(lead, src, c.hits, deps.catalogue) : null;
+        parts.push(listed ? say("priceListed", lang(), { product: currentPlan(lead, src)!.label, price: listed }) : say("price", lang()));
         break;
+      }
       case "terms":
         parts.push(say("terms", lang()));
         break;
@@ -581,6 +586,15 @@ async function converseTurn(c: ConverseCtx): Promise<{ chips: string[]; summary?
 }
 
 type JevDecisionLike = Place | "keep" | null | undefined;
+
+/** The listed rate of the chat's current product (voice calls), from the catalogue entries for it. */
+function listedPriceOf(lead: LeadState, src: IsqSource, hits: CatalogueEntry[], catalogue: Catalogue): string | null {
+  const plan = currentPlan(lead, src);
+  if (!plan) return null;
+  const key = placeKey(placeOf(lead));
+  const mine = (h: CatalogueEntry) => h.kind === "product" && !!h.price_text && placeKey(src.locate(h) ?? { category: "~" }) === key;
+  return (hits.find(mine) ?? catalogue.search(plan.label, 8).find(mine))?.price_text ?? null;
+}
 
 /** Buttons for "Which product are you looking for?": the seller's own starter chips, else its first product groups (short names). */
 function productButtons(deps: JevEngineDeps): string[] {

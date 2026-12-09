@@ -76,7 +76,8 @@ function setup(script: Array<Script | Error>, faqRows: Array<{ question: string;
     productChips: ["Press Brake", "Shearing Machine"],
   };
   const say = (text: string) => runJevTurn(session, text, deps);
-  return { session, say, leads, sent: jev.sent };
+  const sayOnCall = (text: string) => runJevTurn(session, text, deps, {}, { voice: true });
+  return { session, say, sayOnCall, leads, sent: jev.sent };
 }
 
 /** Logs in as Ramesh (mobile, OTP, name) with no Jev calls. */
@@ -242,5 +243,22 @@ describe("Jev reply engine: unlawful requests", () => {
     expect(r.text).toBe("Sorry, we can't help with that. We only work within the law.\nWhich product are you looking for?");
     expect(r.cards).toEqual([]);
     expect(t.session.lead.category).toBeUndefined();
+  });
+});
+
+describe("Jev reply engine on a voice call", () => {
+  it("says the current product's listed rate as indicative on a call; never in a text chat", async () => {
+    (brake as { price_text: string | null }).price_text = "₹ 4,50,000/Piece";
+    try {
+      const t = setup([{ intent: "product", product: "press" }, { intent: "price" }, { intent: "price" }]);
+      await login(t);
+      await t.say("need a press brake");
+      expect((await t.say("what is the price?")).text).toMatch(/^Prices are confirmed by our team/);
+      const r = await t.sayOnCall("what is the price?");
+      expect(r.text).toMatch(/^Our listed rate for Press Brake is ₹ 4,50,000\/Piece\. It's indicative; our team will confirm your final quote\./);
+      expect(r.interventions).toEqual([]);
+    } finally {
+      (brake as { price_text: string | null }).price_text = null;
+    }
   });
 });

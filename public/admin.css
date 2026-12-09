@@ -421,6 +421,8 @@ table.faq-preview th, table.faq-preview td { text-align: left; vertical-align: t
 .engine-form .kind-choice { display: flex; flex-direction: column; gap: 6px; }
 .engine-form .kind-choice .muted { font-weight: 400; }
 .engine-jev { color: var(--primary); font-weight: 600; }
+.voice-form { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
+.voice-form button { align-self: flex-start; }
 .jev-mode { color: var(--primary); }
 .warn-text { color: var(--warn); }
 

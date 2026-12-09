@@ -19,9 +19,10 @@ import { parseSellerFile, sellerConfigSchema, SLUG_RE, type SellerContext, type 
 import { esc } from "./site/html.js";
 import { mountChats } from "./adminChats.js";
 import { backupName, RESTORE_LIMIT_BYTES, stageRestore, writeBackup } from "./backup.js";
-import { buildCommit, paths } from "./config.js";
+import { buildCommit, config, paths } from "./config.js";
 import { isJevMode, JEV_MODE_SETTING, type JevMode, type JevService } from "./jev.js";
 import { engineSetting, isReplyEngine, type ReplyEngine } from "./jevEngine.js";
+import { VOICE_MODEL_ID, voiceAgentSetting } from "./voice.js";
 import { langfuseSessionUrl, type ConnectionTest, type TracingStatus } from "./tracing.js";
 
 /** Maximum characters for each brand persona prompt. */
@@ -743,6 +744,7 @@ ${s.source === "admin" ? `<form method="post" action="/admin/sellers/${slug}/del
     if (q("kb")) return `<div class="flash ok">✓ The knowledge base was updated.</div>`;
     if (q("crawl")) return `<div class="flash ok">Re-crawl started. It takes a few minutes; refresh this page to see the result.</div>`;
     if (q("key") === "revoked") return `<div class="flash ok">✓ Key revoked.</div>`;
+    if (q("voice")) return `<div class="flash ok">✓ Voice ${q("voice") === "off" ? "turned off" : "agent saved"}.</div>`;
     if (q("engine")) return `<div class="flash ok">✓ Reply engine set to ${engineOf(s) === "jev" ? "Jev only" : "Haiku"}.</div>`;
     const kind = q("file");
     if (kind && isSellerFileKind(kind)) {
@@ -766,7 +768,7 @@ ${sellerFlash(s, req.query)}
 ${summaryCard(s, st, persona)}
 <div class="cols">
   <div class="cols-main">${kbCard(s)}${filesCard(s)}${mappingCard(s)}${catalogueCard(s, st)}</div>
-  <aside class="cols-aside">${engineCard(s)}${keysCard(s, origin, st.keys)}${personaCard(s, persona)}${dangerCard(s)}</aside>
+  <aside class="cols-aside">${engineCard(s)}${voiceCard(s, origin)}${keysCard(s, origin, st.keys)}${personaCard(s, persona)}${dangerCard(s)}</aside>
 </div>
 <p class="note">Bot slug <code>${slug}</code> · website <a href="/s/${slug}/" target="_blank" rel="noopener">/s/${slug}/</a></p>
 ${VIEWER_DIALOG}
@@ -1114,6 +1116,36 @@ ${DROPZONE_SCRIPT}
     db.setSetting(engineSetting(s.config.slug), engine);
     console.log(`[engine] ${s.config.slug} replies with ${engine}`);
     res.redirect(303, `/admin/sellers/${encodeURIComponent(s.config.slug)}?engine=saved#engine`);
+  });
+
+  // ---- Voice channel (src/voice.ts, docs/VOICE.md): ElevenLabs Agents with this bot as its Custom LLM ----
+
+  /** The Voice card on the seller page: the ElevenLabs agent id, and what to set on the agent. */
+  function voiceCard(s: SellerContext, origin: string): string {
+    const slug = esc(s.config.slug);
+    const agent = db.getSetting(voiceAgentSetting(s.config.slug)) ?? "";
+    const hasKey = !!config.ELEVENLABS_API_KEY;
+    const on = !!agent && hasKey;
+    return `<section class="card card-aside" id="voice">
+  <div class="card-head"><div><h2>Voice calls</h2></div>${badge(on ? "On" : agent ? "Needs the key" : "Off", on ? "ok" : agent ? "warn" : "")}</div>
+  <p class="card-desc">A <b>Talk to us</b> button on the seller's pages starts a live voice call. ElevenLabs listens and speaks; this bot writes every reply, the same as the chat. Set up in docs/VOICE.md.</p>
+  <dl class="kv"><dt>Custom LLM URL</dt><dd><code>${esc(origin)}/api/v1/bots/${slug}/voice/v1</code></dd><dt>Model id</dt><dd><code>${VOICE_MODEL_ID}</code></dd><dt>API key</dt><dd>a <b>Live</b> key from the Bot API card, saved as a secret on the agent</dd></dl>
+  ${hasKey ? "" : `<p class="small warn-text">Add <code>ELEVENLABS_API_KEY</code> on the server to turn calls on.</p>`}
+  <form class="voice-form" method="post" action="/admin/sellers/${slug}/voice">
+    <label for="voice-agent">ElevenLabs agent id</label>
+    <input id="voice-agent" type="text" name="agent" maxlength="80" value="${esc(agent)}" placeholder="agent_…" pattern="[A-Za-z0-9_-]*">
+    <button class="btn small primary" type="submit">Save</button>
+  </form>
+</section>`;
+  }
+
+  app.post("/admin/sellers/:seller/voice", requireAdmin, sameOriginPost, express.urlencoded({ extended: false, limit: "1kb" }), (req, res) => {
+    const s = sellers.get(String(req.params.seller));
+    if (!s) return notFound(res);
+    const agent = String((req.body as Record<string, unknown>)?.agent ?? "").trim();
+    if (agent && !/^[A-Za-z0-9_-]{4,80}$/.test(agent)) return void res.status(400).send(shell("Voice", `<div class="panel empty">An agent id is letters, digits, - and _. <a href="/admin/sellers/${esc(s.config.slug)}#voice">Back</a></div>`));
+    db.setSetting(voiceAgentSetting(s.config.slug), agent);
+    res.redirect(303, `/admin/sellers/${encodeURIComponent(s.config.slug)}?voice=${agent ? "saved" : "off"}#voice`);
   });
 
   // ---- Jev product pick (src/jev.ts) ----

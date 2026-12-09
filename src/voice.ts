@@ -1,0 +1,344 @@
+/**
+ * The voice channel (docs/VOICE.md): a buyer talks to the seller's bot in a live call. ElevenLabs
+ * Agents does the listening, speaking and turn-taking; this bot writes every reply, through the
+ * same chat turn as the widget (same knowledge, prompts, guardrails, spec questions and leads).
+ *
+ * - `POST /api/v1/bots/:slug/voice/v1/chat/completions`: the agent's Custom LLM. OpenAI-compatible,
+ *   streamed as SSE. ElevenLabs sends the whole conversation each turn; the buyer's newest words
+ *   become one bot turn in the session the page named in `elevenlabs_extra_body.sessionId`.
+ *   Authenticated with one of the seller's bot keys (sent by ElevenLabs as a Bearer token).
+ * - `GET /api/voice/:slug`: whether the seller has voice (for the page's "Talk to us" button).
+ * - `POST /api/voice/:slug/session`: a signed call URL from ElevenLabs (the agent stays private) and
+ *   a fresh session id.
+ * - `GET /api/voice/:slug/ui`: the latest turn's buttons, product cards and summary, shown beside
+ *   the call (a tapped button is sent back through the call as the buyer's answer).
+ */
+import { randomBytes } from "node:crypto";
+import { createRequire } from "node:module";
+import path from "node:path";
+import express, { type Express, type Request, type Response } from "express";
+import type { TurnResult } from "./claude.js";
+import { config } from "./config.js";
+import type { BotKey, ChatDb } from "./db.js";
+import { checkInput, RateLimiter } from "./guardrails.js";
+import type { SellerContext, SellerRegistry } from "./sellers.js";
+import type { Session, SessionStore } from "./session.js";
+
+/** The settings key of a seller's ElevenLabs agent id. */
+export const voiceAgentSetting = (slug: string) => `voice_agent:${slug}`;
+/** The model id to set on the ElevenLabs agent's Custom LLM (any value works; this one is documented). */
+export const VOICE_MODEL_ID = "seller-bot";
+
+/** What the page shows beside the call for the latest turn. */
+export interface VoiceUi {
+  turn: number;
+  chips: string[];
+  cards: Array<{ type: string; title: string; url: string; thumb?: string | null; subtitle?: string }>;
+  summary?: TurnResult["summary"];
+  askFor: TurnResult["askFor"];
+  leadStage: string;
+}
+
+/** Kept on the session's lead (persisted with it): which buyer words were answered, and the last reply. */
+interface VoiceState {
+  lastUserText?: string;
+  lastReply?: string;
+  ui?: VoiceUi;
+}
+
+type ChatTurn = (
+  req: Request,
+  seller: SellerContext,
+  sessionId: string,
+  text: string,
+  t: { redacted: unknown; onText?: (text: string) => void; test?: boolean; voice?: boolean },
+) => Promise<{ session: Session; result: TurnResult; traceId: string }>;
+
+export interface VoiceDeps {
+  sellers: SellerRegistry;
+  db: ChatDb;
+  sessions: SessionStore;
+  chatTurn: ChatTurn;
+  /** Checks the bot key (X-Bot-Key or Bearer) against the slug; sends the error response itself. */
+  apiCaller: (req: Request, res: Response) => { seller: SellerContext; key: BotKey } | null;
+  originAllowed: (req: Request, seller: SellerContext) => boolean;
+  /** For the signed call URL (tests pass a fake). */
+  fetch?: typeof fetch;
+  apiKey?: string;
+  baseUrl?: string;
+  /** Milliseconds without a first word before the filler is spoken. */
+  fillerAfterMs?: number;
+}
+
+const VOICE_SESSION_RE = /^[A-Za-z0-9_-]{16,64}$/;
+const DIGIT_WORDS: Record<string, string> = {
+  zero: "0", oh: "0", o: "0", shunya: "0", sunya: "0",
+  one: "1", ek: "1", two: "2", do: "2", three: "3", teen: "3", four: "4", char: "4", chaar: "4",
+  five: "5", paanch: "5", panch: "5", six: "6", chhe: "6", che: "6", chah: "6", seven: "7", saat: "7",
+  eight: "8", aath: "8", nine: "9", nau: "9", no: "9",
+};
+
+/**
+ * A mobile number or OTP said as words ("nine eight seven six…", "double five", "ek do teen char
+ * paanch") → digits. Only when the message is mostly number words, so "do you have two" stays as is.
+ */
+export function spokenDigits(text: string): string {
+  const tokens = text.toLowerCase().split(/[\s,.-]+/).filter(Boolean);
+  const isNum = (t: string) => t in DIGIT_WORDS || /^\d+$/.test(t) || t === "double" || t === "triple";
+  const numeric = tokens.filter(isNum).length;
+  if (numeric < 4 || numeric / tokens.length < 0.7) return text;
+  let out = "";
+  let repeat = 1;
+  for (const t of tokens) {
+    if (t === "double") repeat = 2;
+    else if (t === "triple") repeat = 3;
+    else if (t in DIGIT_WORDS || /^\d+$/.test(t)) {
+      out += (DIGIT_WORDS[t] ?? t).repeat(repeat);
+      repeat = 1;
+    }
+  }
+  return out;
+}
+
+/** Text ready for speech: no markdown symbols, a masked mobile said as "the number ending 3210", and "say" for "type". */
+export function forSpeech(text: string): string {
+  return text
+    .replace(/x{6}(\d{4})/g, "the number ending $1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[*_#`>|]+/g, "")
+    // Typed-chat wording, said on a call.
+    .replace(/\b(please) type it here\b/gi, "$1 say it")
+    .replace(/\b(please) type\b/gi, "$1 say")
+    .replace(/\btype kijiye\b/gi, "boliye")
+    .replace(/\s·\s/g, ", ")
+    .replace(/\s&\s/g, " and ");
+}
+
+/** "You can say A, B or C." for the buttons of a question, unless the reply already names them all. */
+export function spokenOptions(reply: string, chips: string[], hinglish: boolean): string {
+  if (!chips.length) return "";
+  const said = reply.toLowerCase();
+  if (chips.every((c) => said.includes(c.toLowerCase()))) return "";
+  const list = chips.slice(0, 5);
+  const words = list.length === 1 ? list[0]! : `${list.slice(0, -1).join(", ")} ${hinglish ? "ya" : "or"} ${list.at(-1)}`;
+  const more = chips.length > 5 ? (hinglish ? ", ya kuch aur" : ", or another") : "";
+  return hinglish ? `Aap bol sakte hain: ${words}${more}.` : `You can say ${words}${more}.`;
+}
+
+/** The buyer's newest words: the user messages after the last assistant message. */
+function trailingUserText(messages: unknown): string {
+  if (!Array.isArray(messages)) return "";
+  const out: string[] = [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i] as { role?: string; content?: unknown };
+    if (m?.role === "assistant") break;
+    if (m?.role !== "user") continue;
+    const c = m.content;
+    const text = typeof c === "string" ? c : Array.isArray(c) ? c.map((p: { text?: unknown }) => (typeof p?.text === "string" ? p.text : "")).join(" ") : "";
+    if (text.trim()) out.unshift(text.trim());
+  }
+  return out.join(" ").slice(0, 1000);
+}
+
+/** One SSE stream in the OpenAI chat.completion.chunk format. */
+function sseWriter(res: Response, model: string) {
+  const id = `chatcmpl-${randomBytes(9).toString("hex")}`;
+  const created = Math.floor(Date.now() / 1000);
+  let open = true;
+  res.on("close", () => (open = false));
+  res.status(200).setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders();
+  const chunk = (delta: Record<string, unknown>, finish: string | null = null) =>
+    open && res.write(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+  chunk({ role: "assistant" });
+  return {
+    text: (t: string) => t && chunk({ content: t }),
+    end: () => {
+      chunk({}, "stop");
+      if (open) res.write("data: [DONE]\n\n");
+      res.end();
+    },
+  };
+}
+
+export function mountVoice(app: Express, d: VoiceDeps) {
+  const doFetch = d.fetch ?? fetch;
+  const apiKey = () => d.apiKey ?? config.ELEVENLABS_API_KEY;
+  const baseUrl = () => (d.baseUrl ?? config.ELEVENLABS_BASE_URL).replace(/\/+$/, "");
+  const agentOf = (slug: string) => d.db.getSetting(voiceAgentSetting(slug)) || null;
+  const enabled = (seller: SellerContext) => !!apiKey() && !!agentOf(seller.config.slug);
+  const queues = new Map<string, Promise<unknown>>();
+  const perIp = new RateLimiter(10, 60_000);
+
+  // The SDK's browser build, served from here (no third-party script host on the seller's pages).
+  const sdkFile = (() => {
+    try {
+      return path.join(path.dirname(createRequire(import.meta.url).resolve("@elevenlabs/client")), "lib.iife.js");
+    } catch {
+      return null;
+    }
+  })();
+  app.get("/vendor/elevenlabs-client.js", (_req, res) => {
+    if (!sdkFile) return void res.status(404).end();
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.sendFile(sdkFile);
+  });
+
+  // ---- the ElevenLabs Custom LLM ----
+
+  const completions = async (req: Request, res: Response) => {
+    const caller = d.apiCaller(req, res);
+    if (!caller) return;
+    const { seller, key } = caller;
+    const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
+    const extra = (body.elevenlabs_extra_body ?? {}) as Record<string, unknown>;
+    const given = typeof extra.sessionId === "string" ? extra.sessionId : "";
+    if (!VOICE_SESSION_RE.test(given)) {
+      res.status(400).json({ error: { message: "elevenlabs_extra_body.sessionId is required (16 to 64 letters, digits, - or _): start the call from the seller's page" } });
+      return;
+    }
+    const internalId = `voice-${given}`;
+    const model = typeof body.model === "string" && body.model ? body.model.slice(0, 64) : VOICE_MODEL_ID;
+    const stream = body.stream !== false;
+    const queueKey = `${seller.config.slug}:${internalId}`;
+
+    // One turn at a time per call: a request that arrives while the last is still answering waits.
+    const prev = queues.get(queueKey) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(() => answer());
+    queues.set(queueKey, run);
+    try {
+      await run;
+    } finally {
+      if (queues.get(queueKey) === run) queues.delete(queueKey);
+    }
+
+    async function answer() {
+      const session = d.sessions.get(seller.config.slug, internalId);
+      const voice = ((session.lead as { voice?: VoiceState }).voice ??= {});
+      const hinglish = session.lead.language === "hinglish";
+      const raw = trailingUserText(body.messages);
+      let spoken = "";
+      const out = stream ? sseWriter(res, model) : null;
+      const say = (t: string) => {
+        const s = forSpeech(t);
+        spoken += s;
+        out?.text(s);
+      };
+      const finish = () => {
+        if (out) out.end();
+        else res.json({ id: `chatcmpl-${randomBytes(9).toString("hex")}`, object: "chat.completion", created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, message: { role: "assistant", content: spoken }, finish_reason: "stop" }] });
+      };
+
+      // The call's opening, when the agent has no first message of its own.
+      if (!raw) {
+        say(`Welcome to ${seller.config.name}. Please tell me your 10-digit mobile number to get started.`);
+        return finish();
+      }
+      // ElevenLabs asked again for words already answered (a retry): say the same reply, run nothing.
+      if (voice.lastUserText === raw && voice.lastReply) {
+        say(voice.lastReply);
+        return finish();
+      }
+      // While logging in, a number said as words ("nine eight seven…") is the mobile or the OTP.
+      const stage = session.lead.stage;
+      const text = stage === "none" || stage === "otp_sent" || stage === "locked" ? spokenDigits(raw) : raw;
+      const input = checkInput(text);
+      if (!input.ok) {
+        say(hinglish ? "Maaf kijiye, kripya dobara boliye." : "Sorry, could you say that again?");
+        return finish();
+      }
+
+      // A short filler when the first words are slow, so the caller isn't left in silence.
+      let started = false;
+      const filler = setTimeout(() => {
+        if (!started && out) out.text(hinglish ? "Ji... " : "Okay... ");
+      }, d.fillerAfterMs ?? 900);
+      try {
+        const { session: s, result } = await d.chatTurn(req, seller, internalId, input.text, {
+          redacted: input.redacted,
+          test: key.kind !== "live",
+          voice: true,
+          onText: (t) => {
+            started = true;
+            say(t);
+          },
+        });
+        clearTimeout(filler);
+        const options = spokenOptions(result.text, result.askFor ? [] : result.chips, s.lead.language === "hinglish");
+        if (options) say(`${/\s$/.test(spoken) ? "" : " "}${options}`);
+        const v = ((s.lead as { voice?: VoiceState }).voice ??= {});
+        v.lastUserText = raw;
+        v.lastReply = spoken;
+        v.ui = {
+          turn: s.turns,
+          chips: result.askFor ? [] : result.chips,
+          cards: result.cards.map((c) => ({ type: c.type, title: c.title, url: c.url, thumb: c.thumb ?? null, subtitle: c.subtitle })),
+          ...(result.summary ? { summary: result.summary } : v.ui?.summary ? { summary: v.ui.summary } : {}),
+          askFor: result.askFor,
+          leadStage: s.lead.stage,
+        };
+        d.sessions.save(s);
+      } catch (err) {
+        clearTimeout(filler);
+        console.error("[voice] turn failed", err);
+        if (!spoken) say(hinglish ? "Maaf kijiye, abhi dikkat aa rahi hai. Kripya thodi der baad try kijiye." : "Sorry, I'm having trouble right now. Please try again in a moment.");
+      }
+      finish();
+    }
+  };
+  // ElevenLabs appends /chat/completions to the server URL set on the agent; both forms work.
+  app.post("/api/v1/bots/:slug/voice/v1/chat/completions", express.json({ limit: "256kb" }), completions);
+  app.post("/api/v1/bots/:slug/voice/chat/completions", express.json({ limit: "256kb" }), completions);
+
+  // ---- the page's side ----
+
+  const sellerFor = (req: Request, res: Response): SellerContext | null => {
+    const seller = d.sellers.get(String(req.params.seller));
+    if (!seller) return void res.status(404).json({ error: "Unknown seller" }), null;
+    if (!d.originAllowed(req, seller)) return void res.status(403).json({ error: "Origin not allowed" }), null;
+    return seller;
+  };
+
+  app.get("/api/voice/:seller", (req, res) => {
+    const seller = sellerFor(req, res);
+    if (!seller) return;
+    res.json({ enabled: enabled(seller), name: seller.config.name, color: seller.config.color });
+  });
+
+  app.post("/api/voice/:seller/session", async (req, res) => {
+    const seller = sellerFor(req, res);
+    if (!seller) return;
+    const agentId = agentOf(seller.config.slug);
+    const key = apiKey();
+    if (!agentId || !key) return void res.status(404).json({ error: "Voice calls are not set up for this seller" });
+    if (!perIp.allow(req.ip ?? "unknown")) return void res.status(429).json({ error: "Too many calls. Please wait a minute." });
+    try {
+      const r = await doFetch(`${baseUrl()}/v1/convai/conversation/get-signed-url?agent_id=${encodeURIComponent(agentId)}`, { headers: { "xi-api-key": key } });
+      if (!r.ok) {
+        console.error(`[voice] signed URL for ${seller.config.slug}: HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 200)}`);
+        return void res.status(502).json({ error: "The call could not be started. Please try again." });
+      }
+      const j = (await r.json()) as { signed_url?: string };
+      if (!j.signed_url) return void res.status(502).json({ error: "The call could not be started. Please try again." });
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ signedUrl: j.signed_url, sessionId: randomBytes(18).toString("base64url") });
+    } catch (err) {
+      console.error("[voice] signed URL failed", err);
+      res.status(502).json({ error: "The call could not be started. Please try again." });
+    }
+  });
+
+  app.get("/api/voice/:seller/ui", (req, res) => {
+    const seller = sellerFor(req, res);
+    if (!seller) return;
+    const sid = typeof req.query.sessionId === "string" ? req.query.sessionId : "";
+    if (!VOICE_SESSION_RE.test(sid)) return void res.status(400).json({ error: "sessionId is required" });
+    const stored = d.db.loadSession(`${seller.config.slug}:voice-${sid}`);
+    const ui = (stored?.lead as { voice?: VoiceState } | undefined)?.voice?.ui ?? null;
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ui });
+  });
+}
