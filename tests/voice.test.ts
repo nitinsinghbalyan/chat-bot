@@ -10,7 +10,7 @@ import { ChatDb } from "../src/db.js";
 import { validateSellerKb } from "../src/sellerKb.js";
 import { SellerRegistry } from "../src/sellers.js";
 import { SessionStore } from "../src/session.js";
-import { forSpeech, spokenDigits, spokenOptions, voiceAgentSetting } from "../src/voice.js";
+import { asciiDigits, forSpeech, spokenDigits, spokenOptions, voiceAgentSetting } from "../src/voice.js";
 
 const fixtures = path.join(__dirname, "fixtures");
 const ALPHA = "alpha-presses";
@@ -89,6 +89,13 @@ describe("voice helpers", () => {
     expect(spokenDigits("ek do teen char paanch")).toBe("12345");
     expect(spokenDigits("nine double eight seven six five four three two one")).toBe("9887654321");
     expect(spokenDigits("do you have two press brakes")).toBe("do you have two press brakes");
+    // An agent set to Hindi may transcribe in Devanagari.
+    expect(spokenDigits("नौ आठ सात छह पांच चार तीन दो एक शून्य")).toBe("9876543210");
+    expect(spokenDigits("मेरा नंबर ९८७६५४३२१० है")).toBe("मेरा नंबर 9876543210 है");
+    expect(spokenDigits("९८७६५४३२१०")).toBe("9876543210");
+    expect(spokenDigits("डबल पांच एक दो तीन")).toBe("55123");
+    expect(spokenDigits("मुझे दो मशीन चाहिए")).toBe("मुझे दो मशीन चाहिए");
+    expect(asciiDigits("५० पीस")).toBe("50 पीस");
   });
   it("makes replies speakable and reads the buttons out", () => {
     expect(forSpeech("OTP sent to xxxxxx3210. **Please** say it.")).toBe("OTP sent to the number ending 3210. Please say it.");
