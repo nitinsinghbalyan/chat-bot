@@ -14,6 +14,7 @@ export const INTENTS = {
   price: "The buyer asks about the price, rate, cost, a quotation amount or a discount, or bargains.",
   terms: "The buyer asks about delivery time, freight or shipping charges, payment terms, GST or tax.",
   contact: "The buyer asks for a phone number, address, email or website, or asks for a call back.",
+  unlawful: "The buyer asks for something illegal or harmful: hiring a child or anyone under 18 for work, a deal without a bill or GST to avoid tax, fake documents, or harming someone.",
   complaint: "The buyer complains or is unhappy about a product, a service or this chat.",
   stop: "The buyer wants to stop, says they are not interested, or says goodbye.",
   other: "A greeting, thanks, small talk, or something unrelated to buying.",

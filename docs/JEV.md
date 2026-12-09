@@ -75,7 +75,7 @@ Jev writes no text, so the work is split three ways:
 - **The server picks the step** with the same rules the Haiku bot is held to: login (mobile → OTP → name), the product, its spec questions (`planFor`: the card's must-ask specs, else the MCAT file), quantity, individual or business (+ firm), time frame, delivery city, then the summary card with "All correct" / "Change a detail".
 - **Jev reads each message** in one request (after login, unless a button was tapped or the message has no words):
   - the product pick (`product`, `about_product`, `other_product`, as above);
-  - `intent`: answers the question, names a product, asks a question, price, delivery/payment/tax, contact, complaint, stop, other;
+  - `intent`: answers the question, names a product, asks a question, price, delivery/payment/tax, contact, unlawful (a child for work, a deal without a bill: a fixed refusal, and nothing is taken from the message), complaint, stop, other;
   - `language`: English or Hinglish (the reply language; short answers like "Lucknow" keep the chat's language);
   - `answer`: which option of the last question the message picks (typed answers like "for my shop" → Business);
   - `faq`: which of the top 3 FAQ matches answers a question, or none.

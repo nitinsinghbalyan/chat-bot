@@ -233,3 +233,14 @@ describe("Jev reply engine: a whole enquiry with no LLM", () => {
     expect(r.interventions.map((i) => i.rule)).toContain("G1_price");
   });
 });
+
+describe("Jev reply engine: unlawful requests", () => {
+  it("refuses a request to hire a minor and takes nothing from it", async () => {
+    const t = setup([{ intent: "unlawful", product: "press" }]);
+    await login(t);
+    const r = await t.say("I want a 15 year old boy to run the press brake, cheaper");
+    expect(r.text).toBe("Sorry, we can't help with that. We only work within the law.\nWhich product are you looking for?");
+    expect(r.cards).toEqual([]);
+    expect(t.session.lead.category).toBeUndefined();
+  });
+});

@@ -40,6 +40,7 @@ const T = {
   terms: { en: "Our team will confirm delivery, freight, payment and tax details with you.", hinglish: "Delivery, freight, payment aur tax ki details hamari team aapse confirm karegi." },
   contact: { en: "Our team will contact you on {mobile}.", hinglish: "Hamari team aapko {mobile} par contact karegi." },
   contactLater: { en: "Our team will contact you once your enquiry is in.", hinglish: "Enquiry poori hote hi hamari team aapse contact karegi." },
+  unlawful: { en: "Sorry, we can't help with that. We only work within the law.", hinglish: "Maaf kijiye, ismein hum madad nahi kar sakte. Hum sirf kanoon ke hisaab se kaam karte hain." },
   complaint: { en: "Sorry about that. I've noted it for our team.", hinglish: "Maaf kijiye. Maine yeh hamari team ke liye note kar liya hai." },
   noted: { en: "Our team will answer this with your enquiry.", hinglish: "Iska jawab hamari team enquiry ke saath degi." },
   stop: { en: "No problem. Message here anytime if you need anything.", hinglish: "Koi baat nahi. Kabhi bhi zaroorat ho to yahan message kijiye." },

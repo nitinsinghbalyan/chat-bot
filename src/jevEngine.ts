@@ -414,9 +414,11 @@ async function converseTurn(c: ConverseCtx): Promise<{ chips: string[]; summary?
     if (read?.language && buyerText.trim().split(/\s+/).length >= 3) lead.language = read.language;
   }
   const intent: Intent = tapped ? "answer" : (read?.intent ?? (pending ? "answer" : "product"));
+  // An unlawful request (a child for work, a deal without a bill): refuse, and take nothing from the message.
+  const unlawful = intent === "unlawful";
 
   // ---- the product ----
-  if (!c.afterLogin) {
+  if (!c.afterLogin && !unlawful) {
     if (pending?.kind === "pick" && tapped) setPlace(lead, src, pending.places[tappedIdx] ?? null);
     else {
       // Product buttons are product names: tapping one names the product, it isn't an answer to keep.
@@ -445,6 +447,7 @@ async function converseTurn(c: ConverseCtx): Promise<{ chips: string[]; summary?
   const chosen = tapped ? pending!.options![tappedIdx]! : read?.answer != null && pending?.options ? (pending.options[read.answer] ?? null) : null;
   const freeText = pending && !pending.options?.length;
   const answers =
+    !unlawful &&
     !!pending &&
     !productChanged &&
     (tapped || chosen !== null || intent === "answer" || (freeText && (intent === "other" || intent === "product")));
@@ -510,6 +513,9 @@ async function converseTurn(c: ConverseCtx): Promise<{ chips: string[]; summary?
         break;
       case "contact":
         parts.push(lead.summarized ? say("contact", lang(), { mobile: mask(lead.mobile ?? "") }) : say("contactLater", lang()));
+        break;
+      case "unlawful":
+        parts.push(say("unlawful", lang()));
         break;
       case "complaint":
         parts.push(say("complaint", lang()));
