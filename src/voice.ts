@@ -5,7 +5,7 @@
  *
  * - `POST /api/v1/bots/:slug/voice/v1/chat/completions`: the agent's Custom LLM. OpenAI-compatible,
  *   streamed as SSE. ElevenLabs sends the whole conversation each turn; the buyer's newest words
- *   become one bot turn in the session the page named in `elevenlabs_extra_body.sessionId`.
+ *   become one bot turn in the session the page named (the system prompt's `Call id: {{session_id}}`, or `elevenlabs_extra_body.sessionId`).
  *   Authenticated with one of the seller's bot keys (sent by ElevenLabs as a Bearer token).
  * - `GET /api/voice/:slug`: whether the seller has voice (for the page's "Talk to us" button).
  * - `POST /api/voice/:slug/session`: a signed call URL from ElevenLabs (the agent stays private) and
@@ -71,6 +71,26 @@ export interface VoiceDeps {
 }
 
 const VOICE_SESSION_RE = /^[A-Za-z0-9_-]{16,64}$/;
+/** The line the agent's system prompt carries; ElevenLabs fills `{{session_id}}` from the page's dynamic variable. */
+export const VOICE_PROMPT_LINE = "Call id: {{session_id}}";
+const CALL_ID_RE = /call id:?\s*([A-Za-z0-9_-]{16,64})(?![A-Za-z0-9_-])/i;
+
+/**
+ * Which call a Custom LLM request belongs to: `elevenlabs_extra_body.sessionId` when the agent passes
+ * it, else the id in the system prompt's "Call id: …" line (a dynamic variable the page sets).
+ */
+export function voiceSessionId(body: Record<string, unknown>): string {
+  const extra = (body.elevenlabs_extra_body ?? {}) as Record<string, unknown>;
+  if (typeof extra.sessionId === "string" && VOICE_SESSION_RE.test(extra.sessionId)) return extra.sessionId;
+  if (!Array.isArray(body.messages)) return "";
+  for (const m of body.messages as Array<{ role?: string; content?: unknown }>) {
+    if (m?.role !== "system" && m?.role !== "developer") continue;
+    const text = typeof m.content === "string" ? m.content : Array.isArray(m.content) ? m.content.map((p) => (typeof p === "string" ? p : (p as { text?: string })?.text ?? "")).join(" ") : "";
+    const id = CALL_ID_RE.exec(text)?.[1];
+    if (id) return id;
+  }
+  return "";
+}
 const DIGIT_WORDS: Record<string, string> = {
   zero: "0", oh: "0", o: "0", shunya: "0", sunya: "0",
   one: "1", ek: "1", two: "2", do: "2", three: "3", teen: "3", four: "4", char: "4", chaar: "4",
@@ -202,10 +222,9 @@ export function mountVoice(app: Express, d: VoiceDeps) {
     if (!caller) return;
     const { seller, key } = caller;
     const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
-    const extra = (body.elevenlabs_extra_body ?? {}) as Record<string, unknown>;
-    const given = typeof extra.sessionId === "string" ? extra.sessionId : "";
-    if (!VOICE_SESSION_RE.test(given)) {
-      res.status(400).json({ error: { message: "elevenlabs_extra_body.sessionId is required (16 to 64 letters, digits, - or _): start the call from the seller's page" } });
+    const given = voiceSessionId(body);
+    if (!given) {
+      res.status(400).json({ error: { message: `No call id: add the line "${VOICE_PROMPT_LINE}" to the agent's system prompt, and start the call from the seller's page` } });
       return;
     }
     const internalId = `voice-${given}`;

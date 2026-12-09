@@ -7,9 +7,9 @@ Code: `src/voice.ts` (endpoints), `public/voice.js` (the call button and panel).
 ## How a call works
 
 1. The page asks this server for a call (`POST /api/voice/<slug>/session`). The server gets a **signed URL** from ElevenLabs with `ELEVENLABS_API_KEY`, so the agent can stay private, and makes a fresh session id.
-2. The page starts the call with the ElevenLabs browser SDK (`Conversation.startSession({ signedUrl, customLlmExtraBody: { sessionId } })`). The SDK's browser build is served from this server at `/vendor/elevenlabs-client.js`.
+2. The page starts the call with the ElevenLabs browser SDK (`Conversation.startSession({ signedUrl, dynamicVariables: { session_id }, customLlmExtraBody: { sessionId } })`). The SDK's browser build is served from this server at `/vendor/elevenlabs-client.js`.
 3. On each turn, ElevenLabs calls the agent's **Custom LLM**: `POST <this server>/api/v1/bots/<slug>/voice/v1/chat/completions`, OpenAI format, streamed.
-   - It sends the whole conversation plus `elevenlabs_extra_body.sessionId`.
+   - It sends the whole conversation, starting with the agent's system prompt. That prompt carries the line `Call id: {{session_id}}`, which ElevenLabs fills with the page's session id, so the server knows which call each turn belongs to. (`elevenlabs_extra_body.sessionId` works too, if the agent has that option on.)
    - The buyer's newest words become one bot turn in that session.
    - The reply streams back as SSE `data: {...}` chunks, ending with `data: [DONE]`.
    - If the first words take more than 0.9 s, a short filler ("Okay... ") is spoken first.
@@ -35,7 +35,7 @@ Every call is in `/admin/chats` under **Voice call**, and in Langfuse with the t
 
    | Setting | Value |
    |---|---|
-   | System prompt | not used: this bot's own prompts apply. Replace any template persona with one line, e.g. "Sales assistant for <seller>." |
+   | System prompt | **required, exactly:** `Sales assistant for <seller>. Call id: {{session_id}}` (the **Voice calls** card shows it to copy). Replace any template persona. The bot's own prompts write the replies; this line only tells the server which call each turn belongs to. Without it every turn is refused with HTTP 400 |
    | First message | "Welcome to <seller>. Please tell me your 10-digit mobile number to get started." No tags like `[warmly]`. If left empty, the server says this itself on the first turn |
    | Voice mode | **Custom**. Realtime is speech-to-speech and skips this bot |
    | Voices | any voice the seller likes |
@@ -44,7 +44,7 @@ Every call is in `/admin/chats` under **Voice call**, and in Langfuse with the t
    | → Server URL | `https://<your host>/api/v1/bots/<slug>/voice/v1`: the **Voice calls** card on the seller's page shows the exact URL. ElevenLabs adds `/chat/completions`; the server also accepts the URL without `/v1` |
    | → Model ID | `seller-bot` (any value works; the server echoes it) |
    | → API key | a new **secret** holding the Live key from step 2. ElevenLabs sends it as `Authorization: Bearer …` |
-   | Security (side menu: the panel icon left of the agent name) | **Enable authentication** on, so calls start only from a signed URL issued by this server. Under overrides, turn on **Custom LLM extra body**: the page passes the session id this way, and without it every turn is refused with HTTP 400. If it isn't under Security, look under Advanced or next to the Custom LLM fields |
+   | Security (Agent settings, bottom of the left menu) | **Enable authentication** on if you find it, so calls start only from a signed URL issued by this server. Calls work without it |
 
    Then click **Publish** (top right); changes aren't live until published. The labels above are from the agent page as seen on 9 Dec 2026; ElevenLabs may move them.
 4. Copy the agent's id (`agent_…`, in the browser's address bar on the agent page) into the **Voice calls** card on the seller's page and save. The **Talk to us** button appears on the seller's pages once the server has `ELEVENLABS_API_KEY`.

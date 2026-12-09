@@ -22,7 +22,7 @@ import { backupName, RESTORE_LIMIT_BYTES, stageRestore, writeBackup } from "./ba
 import { buildCommit, config, paths } from "./config.js";
 import { isJevMode, JEV_MODE_SETTING, type JevMode, type JevService } from "./jev.js";
 import { engineSetting, isReplyEngine, type ReplyEngine } from "./jevEngine.js";
-import { VOICE_MODEL_ID, voiceAgentSetting } from "./voice.js";
+import { VOICE_MODEL_ID, VOICE_PROMPT_LINE, voiceAgentSetting } from "./voice.js";
 import { langfuseSessionUrl, type ConnectionTest, type TracingStatus } from "./tracing.js";
 
 /** Maximum characters for each brand persona prompt. */
@@ -1129,7 +1129,7 @@ ${DROPZONE_SCRIPT}
     return `<section class="card card-aside" id="voice">
   <div class="card-head"><div><h2>Voice calls</h2></div>${badge(on ? "On" : agent ? "Needs the key" : "Off", on ? "ok" : agent ? "warn" : "")}</div>
   <p class="card-desc">A <b>Talk to us</b> button on the seller's pages starts a live voice call. ElevenLabs listens and speaks; this bot writes every reply, the same as the chat. Set up in docs/VOICE.md.</p>
-  <dl class="kv"><dt>Custom LLM URL</dt><dd><code>${esc(origin)}/api/v1/bots/${slug}/voice/v1</code></dd><dt>Model id</dt><dd><code>${VOICE_MODEL_ID}</code></dd><dt>API key</dt><dd>a <b>Live</b> key from the Bot API card, saved as a secret on the agent</dd></dl>
+  <dl class="kv voice-kv"><dt>Custom LLM URL</dt><dd><code>${esc(origin)}/api/v1/bots/${slug}/voice/v1</code></dd><dt>Model id</dt><dd><code>${VOICE_MODEL_ID}</code></dd><dt>API key</dt><dd>a <b>Live</b> key from the Bot API card, saved as a secret on the agent</dd><dt>System prompt</dt><dd><code>Sales assistant for ${esc(s.config.name)}. ${esc(VOICE_PROMPT_LINE)}</code><br><span class="small muted">Paste exactly: the call id line is how each turn finds its call.</span></dd></dl>
   ${hasKey ? "" : `<p class="small warn-text">Add <code>ELEVENLABS_API_KEY</code> on the server to turn calls on.</p>`}
   <form class="voice-form" method="post" action="/admin/sellers/${slug}/voice">
     <label for="voice-agent">ElevenLabs agent id</label>
