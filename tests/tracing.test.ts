@@ -13,6 +13,7 @@ import {
   RecordingExporter,
   resolveLangfuse,
   runConnectionTest,
+  scoreSender,
   usageDetails,
   versionWarning,
   type TracingStatus,
@@ -244,5 +245,31 @@ describe("session stamping", () => {
       p.onStart({ setAttribute: (k: string, v: unknown) => void (later[k] = v) } as any);
     });
     expect(later).toEqual({ "session.id": "alpha:chat-2", "langfuse.session.id": "alpha:chat-2" });
+  });
+});
+
+describe("scores (sent one at a time, as objects)", () => {
+  it("POSTs each score alone as a JSON object with Basic auth and the environment; a refusal is logged, never thrown", async () => {
+    const sent: Array<{ url: string; auth: string | null; body: unknown }> = [];
+    const logs: string[] = [];
+    let status = 200;
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      sent.push({ url: String(url), auth: new Headers(init?.headers).get("authorization"), body: JSON.parse(String(init?.body)) });
+      return new Response(status === 200 ? "{}" : JSON.stringify({ message: "Invalid request data" }), { status });
+    }) as typeof fetch;
+    const scores = scoreSender({ baseUrl: "https://langfuse.example", publicKey: "pk-lf-1", secretKey: "sk-lf-1", environment: "production", fetchImpl, log: (l) => logs.push(l) });
+    scores.send({ traceId: "t1", name: "lead_captured", value: 1, dataType: "BOOLEAN" });
+    scores.send({ sessionId: "alpha:c1", id: "chat-cost-x", name: "chat_cost_usd", value: 0.0021, dataType: "NUMERIC", comment: "3 buyer messages" });
+    await scores.flush();
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toEqual({ url: "https://langfuse.example/api/public/scores", auth: `Basic ${Buffer.from("pk-lf-1:sk-lf-1").toString("base64")}`, body: { traceId: "t1", name: "lead_captured", value: 1, dataType: "BOOLEAN", environment: "production" } });
+    expect(Array.isArray(sent[1]!.body)).toBe(false);
+    expect(sent[1]!.body).toMatchObject({ sessionId: "alpha:c1", id: "chat-cost-x", name: "chat_cost_usd", environment: "production" });
+    expect(logs).toEqual([]);
+
+    status = 400;
+    scores.send({ traceId: "t2", name: "summary_shown", value: 1, dataType: "BOOLEAN" });
+    await scores.flush();
+    expect(logs).toEqual(['[tracing] Langfuse refused the score "summary_shown": HTTP 400 {"message":"Invalid request data"}']);
   });
 });
