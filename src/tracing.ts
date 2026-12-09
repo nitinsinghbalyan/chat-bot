@@ -7,7 +7,6 @@
  * never recorded, and the system prompt is referenced by version instead of being copied.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
-import { LangfuseClient } from "@langfuse/client";
 import { diag, DiagLogLevel } from "@opentelemetry/api";
 import { ExportResultCode, type ExportResult } from "@opentelemetry/core";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
@@ -507,6 +506,42 @@ export async function runConnectionTest(d: ConnectionTestDeps): Promise<Connecti
   );
 }
 
+/**
+ * Sends each score as one JSON object to /api/public/scores. The Langfuse JS client (v6) sends its
+ * queued scores as one array, which our self-hosted Langfuse (3.212) refuses with HTTP 400
+ * ("expected object, received array"); a single object is accepted by every Langfuse version.
+ * Sends run in the background, so a chat never waits for one.
+ */
+export function scoreSender(o: { baseUrl: string; publicKey: string; secretKey: string; environment: string; fetchImpl?: typeof fetch; log?: (line: string) => void }) {
+  const doFetch = o.fetchImpl ?? fetch;
+  const log = o.log ?? ((line: string) => console.error(line));
+  const auth = `Basic ${Buffer.from(`${o.publicKey}:${o.secretKey}`).toString("base64")}`;
+  const pending = new Set<Promise<void>>();
+  return {
+    send(s: Score) {
+      const p = (async () => {
+        try {
+          const r = await doFetch(`${o.baseUrl}/api/public/scores`, {
+            method: "POST",
+            headers: { Authorization: auth, "Content-Type": "application/json" },
+            body: JSON.stringify({ ...s, environment: o.environment }),
+            signal: AbortSignal.timeout(10_000),
+          });
+          if (!r.ok) log(`[tracing] Langfuse refused the score "${s.name}": HTTP ${r.status} ${(await r.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 300)}`);
+        } catch (err) {
+          log(`[tracing] the score "${s.name}" was not sent: ${(err as Error).message}`);
+        }
+      })();
+      pending.add(p);
+      void p.finally(() => pending.delete(p));
+    },
+    /** Waits for the scores still being sent. */
+    flush: async () => {
+      await Promise.allSettled([...pending]);
+    },
+  };
+}
+
 /** Starts Langfuse tracing when the keys are configured; otherwise returns `noTracing`. */
 export async function initTracing(env: LangfuseEnv = config, fetchImpl: typeof fetch = fetch): Promise<Tracing> {
   if (!env.LANGFUSE_PUBLIC_KEY || !env.LANGFUSE_SECRET_KEY) {
@@ -537,7 +572,7 @@ export async function initTracing(env: LangfuseEnv = config, fetchImpl: typeof f
   });
   const provider = new NodeTracerProvider({ spanProcessors: [new SessionStampProcessor(), processor] });
   provider.register();
-  const client = new LangfuseClient({ publicKey: env.LANGFUSE_PUBLIC_KEY, secretKey: env.LANGFUSE_SECRET_KEY, baseUrl });
+  const scores = scoreSender({ baseUrl, publicKey: env.LANGFUSE_PUBLIC_KEY, secretKey: env.LANGFUSE_SECRET_KEY, environment, fetchImpl });
 
   const wrap = (o: { update(a: any): unknown; end(): void }): Observation => ({
     update: (a) => void o.update(a),
@@ -587,9 +622,9 @@ export async function initTracing(env: LangfuseEnv = config, fetchImpl: typeof f
       status.lastTest = result;
       return result;
     },
-    score: (s) => client.score.create({ ...s, environment }),
+    score: (s) => scores.send(s),
     flush: async () => {
-      await Promise.allSettled([processor.forceFlush(), client.score.flush()]);
+      await Promise.allSettled([processor.forceFlush(), scores.flush()]);
     },
   };
 }
