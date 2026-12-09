@@ -3,6 +3,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { runTurn, type TurnResult } from "./claude.js";
 import { engineSetting, isReplyEngine, runJevTurn, type ReplyEngine } from "./jevEngine.js";
+import { mountVoice } from "./voice.js";
 import { buildCommit, config, paths } from "./config.js";
 import { hashBotKey, looksLikeBotKey } from "./botKeys.js";
 import type { CatalogueEntry } from "./crawler.js";
@@ -44,6 +45,12 @@ export interface AppDeps {
   restart?: () => void;
   /** Jev product pick (tests inject a fake); default: built from JEV_* settings, mode stored in the db. */
   jev?: JevService;
+  /** The voice channel's calls to ElevenLabs (tests inject a fake). */
+  voiceFetch?: typeof fetch;
+  /** Default: ELEVENLABS_API_KEY. */
+  elevenLabsApiKey?: string;
+  /** Default 900 ms. */
+  voiceFillerAfterMs?: number;
 }
 
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -102,6 +109,8 @@ export function createApp(deps: AppDeps) {
   app.disable("x-powered-by");
   app.set("trust proxy", config.TRUST_PROXY);
   // Chat requests are small; the admin KB upload has its own, larger limit.
+  // The voice channel's Custom LLM gets the whole call each turn, so it parses its own, larger body first.
+  mountVoice(app, { sellers, db, sessions, chatTurn, apiCaller: (req, res) => apiCaller(req, res), originAllowed: (req, seller) => originAllowed(req, seller), fetch: deps.voiceFetch, apiKey: deps.elevenLabsApiKey, fillerAfterMs: deps.voiceFillerAfterMs });
   app.use("/api", express.json({ limit: "16kb" }));
 
   const sameHost = (req: Request, url: string | undefined): boolean => {
@@ -235,7 +244,7 @@ export function createApp(deps: AppDeps) {
     seller: SellerContext,
     sessionId: string,
     text: string,
-    t: { redacted: unknown; pageUrl?: string; onText?: (text: string) => void; test?: boolean; api?: Record<string, string> },
+    t: { redacted: unknown; pageUrl?: string; onText?: (text: string) => void; test?: boolean; api?: Record<string, string>; voice?: boolean },
   ) {
     const slug = seller.config.slug;
     const pageUrl = t.pageUrl;
@@ -251,7 +260,7 @@ export function createApp(deps: AppDeps) {
     const traceCtx = {
       sessionId: langfuseSession,
       userId: session.lead.mobile && session.lead.stage !== "otp_sent" ? maskMobile(session.lead.mobile) : undefined,
-      tags: t.api ? (t.test ? [slug, "eval", "simulator"] : [slug, "api"]) : [slug, onPlatform ? "on-platform" : "embedded"],
+      tags: t.voice ? [slug, "voice", ...(t.test ? ["eval"] : [])] : t.api ? (t.test ? [slug, "eval", "simulator"] : [slug, "api"]) : [slug, onPlatform ? "on-platform" : "embedded"],
       // While an OTP is expected, the buyer's message is the code.
       input: stageBefore === "otp_sent" ? OTP_MASK : text,
       metadata: { seller: slug, engine: engineFor(seller), chatId: session.chatId, browserSession: session.id, pageUrl: pageUrl ?? null, leadStageBefore: stageBefore, turn: session.turns + 1, prompt: promptInfo(seller), redacted: t.redacted, ...(t.api ? { source: t.test ? "simulator" : "api", ...t.api } : {}), ...(session.lead.buyerId ? { buyerId: session.lead.buyerId } : {}) },
@@ -283,7 +292,7 @@ export function createApp(deps: AppDeps) {
                 productChips: seller.config.chips,
               },
               { onText: t.onText ?? (() => {}) },
-              { pageUrl, pageEntry },
+              { pageUrl, pageEntry, voice: t.voice },
             )
           : await runTurn(
               session,
@@ -303,7 +312,7 @@ export function createApp(deps: AppDeps) {
                 jev,
               },
               { onText: t.onText ?? (() => {}) },
-              { pageUrl, pageEntry, compare: !!t.test },
+              { pageUrl, pageEntry, compare: !!t.test && !t.voice, voice: t.voice },
             );
       const chat = addChatUsage(session, result);
       root.update({
@@ -353,7 +362,7 @@ export function createApp(deps: AppDeps) {
         chatId: session.chatId,
         seller: slug,
         sessionId: session.id,
-        source: t.api ? (t.test ? "test" : "api") : onPlatform ? "website" : "embedded",
+        source: t.voice ? "voice" : t.api ? (t.test ? "test" : "api") : onPlatform ? "website" : "embedded",
         meta: t.api,
         buyerName: lead.name ?? null,
         buyerMobile: lead.mobile && lead.stage !== "otp_sent" ? maskMobile(lead.mobile) : null,
@@ -440,9 +449,13 @@ export function createApp(deps: AppDeps) {
 
   const perKey = new RateLimiter(120, 60_000);
 
-  /** Checks the X-Bot-Key header against the bot in the URL; sends the error and returns null when it fails. */
+  /**
+   * Checks the bot key against the bot in the URL; sends the error and returns null when it fails.
+   * The key comes as X-Bot-Key, or as a Bearer token (how ElevenLabs sends the voice agent's secret).
+   */
   function apiCaller(req: Request, res: Response): { seller: SellerContext; key: BotKey } | null {
-    const raw = req.headers["x-bot-key"];
+    const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
+    const raw = req.headers["x-bot-key"] ?? bearer;
     const key = looksLikeBotKey(raw) ? db.findBotKey(hashBotKey(raw)) : null;
     if (!key) {
       res.status(401).json({ error: "Missing or invalid X-Bot-Key" });

@@ -133,13 +133,14 @@ export class Catalogue {
   }
 }
 
-export function formatCatalogueHits(hits: CatalogueEntry[]): string {
+export function formatCatalogueHits(hits: CatalogueEntry[], opts: { listedPrices?: boolean } = {}): string {
   if (hits.length === 0) return "No matching catalogue entry.";
   return hits
     .map((h, i) => {
       const lines = [`[${i + 1}] ${h.title}`, `ID: ${h.slug}`, `Link: ${h.url}`, `Type: ${h.kind}${h.category ? ` | Category: ${h.category}` : ""}`];
-      // Guardrail 1: prices are never shown to the model; our team confirms them.
-      lines.push("Price: confirmed by our team on enquiry");
+      // Guardrail 1: prices are never shown to the model; our team confirms them. On a voice call the
+      // seller's listed rate may be said as indicative (docs/VOICE.md), so it is given there.
+      lines.push(opts.listedPrices && h.price_text ? `Listed price (indicative; voice calls only): ${h.price_text}` : "Price: confirmed by our team on enquiry");
       const specs = Object.entries(h.specs);
       if (specs.length) lines.push(`Specifications: ${specs.map(([k, v]) => `${k}: ${v}`).join("; ")}`);
       if (h.kind === "category" && h.products.length) lines.push(`Products on this page: ${h.products.map((p) => p.title).filter(Boolean).slice(0, 12).join("; ")}`);

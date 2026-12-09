@@ -1,0 +1,231 @@
+import fs from "node:fs";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import type Anthropic from "@anthropic-ai/sdk";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import { generateBotKey } from "../src/botKeys.js";
+import { ChatDb } from "../src/db.js";
+import { validateSellerKb } from "../src/sellerKb.js";
+import { SellerRegistry } from "../src/sellers.js";
+import { SessionStore } from "../src/session.js";
+import { forSpeech, spokenDigits, spokenOptions, voiceAgentSetting } from "../src/voice.js";
+
+const fixtures = path.join(__dirname, "fixtures");
+const ALPHA = "alpha-presses";
+const PASSWORD = "correct-horse-battery";
+
+type Block = { type: "text"; text: string } | { type: "tool_use"; id: string; name: string; input: unknown };
+type Scripted = { content: Block[]; stop_reason: string; delayMs?: number };
+
+/** Fake Claude: replays scripted turns (optionally after a delay) and records every request. */
+function fakeClaude(script: Scripted[], requests: any[]) {
+  return {
+    beta: {
+      messages: {
+        stream(params: any) {
+          requests.push(structuredClone(params));
+          const next = script.shift() ?? { content: [{ type: "text", text: "OK." }], stop_reason: "end_turn" };
+          const events = next.content.flatMap((block, index) =>
+            block.type === "text"
+              ? [
+                  { type: "content_block_start", index, content_block: { type: "text", text: "" } },
+                  { type: "content_block_delta", index, delta: { type: "text_delta", text: block.text } },
+                  { type: "content_block_stop", index },
+                ]
+              : [
+                  { type: "content_block_start", index, content_block: block },
+                  { type: "content_block_stop", index },
+                ],
+          );
+          return {
+            async *[Symbol.asyncIterator]() {
+              if (next.delayMs) await new Promise((r) => setTimeout(r, next.delayMs));
+              yield* events;
+            },
+            finalMessage: async () => ({ ...next, model: "claude-haiku-5-5", usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 0 } }),
+          };
+        },
+      },
+    },
+  } as unknown as Anthropic;
+}
+const text = (t: string): Scripted => ({ content: [{ type: "text", text: t }], stop_reason: "end_turn" });
+const tool = (name: string, input: unknown, say?: string): Scripted => ({ content: [...(say ? [{ type: "text" as const, text: say }] : []), { type: "tool_use", id: `t-${name}-${Math.random()}`, name, input }], stop_reason: "tool_use" });
+
+/**
+ * A fake ElevenLabs agent: keeps the conversation and sends it whole on every turn, as the real one
+ * does with a Custom LLM, then reads the streamed reply back.
+ */
+class FakeElevenLabs {
+  readonly messages: Array<{ role: string; content: string }> = [{ role: "system", content: "You are the seller's voice assistant." }];
+  constructor(
+    private url: string,
+    private key: string,
+    private sessionId?: string,
+  ) {}
+  async turn(user?: string, opts: { push?: boolean } = {}) {
+    if (user !== undefined && opts.push !== false) this.messages.push({ role: "user", content: user });
+    const res = await fetch(this.url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${this.key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "seller-bot", messages: this.messages, stream: true, temperature: 0.5, max_tokens: 300, ...(this.sessionId ? { elevenlabs_extra_body: { sessionId: this.sessionId } } : {}) }),
+    });
+    const raw = await res.text();
+    const lines = raw.split("\n").filter((l) => l.startsWith("data: "));
+    const chunks = lines.slice(0, -1).map((l) => JSON.parse(l.slice(6)));
+    const deltas = chunks.map((c) => c.choices[0].delta.content ?? "").filter(Boolean);
+    const reply = deltas.join("");
+    if (res.ok) this.messages.push({ role: "assistant", content: reply });
+    return { status: res.status, contentType: res.headers.get("content-type"), raw, lines, chunks, deltas, reply };
+  }
+}
+
+describe("voice helpers", () => {
+  it("turns spoken numbers into digits only when the message is a number", () => {
+    expect(spokenDigits("nine eight seven six five four three two one zero")).toBe("9876543210");
+    expect(spokenDigits("my number is nine eight seven six five, four three two one zero")).toBe("9876543210");
+    expect(spokenDigits("ek do teen char paanch")).toBe("12345");
+    expect(spokenDigits("nine double eight seven six five four three two one")).toBe("9887654321");
+    expect(spokenDigits("do you have two press brakes")).toBe("do you have two press brakes");
+  });
+  it("makes replies speakable and reads the buttons out", () => {
+    expect(forSpeech("OTP sent to xxxxxx3210. **Please** say it.")).toBe("OTP sent to the number ending 3210. Please say it.");
+    expect(forSpeech("We've sent an OTP to xxxxxx3210. Please type it here.")).toBe("We've sent an OTP to the number ending 3210. Please say it.");
+    expect(forSpeech("Army Mug & Mess Tray · Steel Thali")).toBe("Army Mug and Mess Tray, Steel Thali");
+    expect(spokenOptions("Which control type?", ["NC", "CNC"], false)).toBe("You can say NC or CNC.");
+    expect(spokenOptions("NC or CNC?", ["NC", "CNC"], false)).toBe("");
+    expect(spokenOptions("Kaunsa?", ["NC", "CNC", "Servo"], true)).toBe("Aap bol sakte hain: NC, CNC ya Servo.");
+  });
+});
+
+describe("the voice channel", () => {
+  const db = new ChatDb(":memory:");
+  const live = generateBotKey();
+  const other = generateBotKey();
+  const requests: any[] = [];
+  const script: Scripted[] = [];
+  const signedUrlCalls: Array<{ url: string; key: string | null }> = [];
+  let base = "";
+  let close: () => void;
+  const completions = () => `${base}/api/v1/bots/${ALPHA}/voice/v1/chat/completions`;
+
+  beforeAll(async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "voice-"));
+    const sellers = SellerRegistry.load(path.join(fixtures, "sellers"), path.join(dataDir, "sellers"));
+    const r = validateSellerKb(JSON.parse(fs.readFileSync(path.join(fixtures, "kb", "alpha-kb-v5.json"), "utf8")));
+    if (!r.ok) throw new Error("kb");
+    sellers.setUploadedKb(ALPHA, r.kb);
+    db.createBotKey(ALPHA, live.hash, live.prefix, "ElevenLabs agent", "live");
+    db.createBotKey("beta-pumps", other.hash, other.prefix, "Other", "live");
+    const voiceFetch = (async (url: string, init?: RequestInit) => {
+      signedUrlCalls.push({ url: String(url), key: new Headers(init?.headers).get("xi-api-key") });
+      return new Response(JSON.stringify({ signed_url: "wss://api.elevenlabs.io/v1/convai/conversation?agent_id=agent_x&conversation_signature=sig" }), { status: 200 });
+    }) as typeof fetch;
+    const app = createApp({ client: fakeClaude(script, requests), sellers, sessions: new SessionStore(db), db, allowedOrigins: [], adminPassword: PASSWORD, voiceFetch, elevenLabsApiKey: "el-test-key", voiceFillerAfterMs: 30 });
+    const server = app.listen(0);
+    await new Promise((r) => server.once("listening", r));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    close = () => server.close();
+  });
+  afterAll(() => close?.());
+
+  it("only answers ElevenLabs with one of this seller's bot keys and a session from the page", async () => {
+    const noKey = await fetch(completions(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: [], stream: true }) });
+    expect(noKey.status).toBe(401);
+    expect((await new FakeElevenLabs(completions(), other.key, "sess-voice-000000001").turn("hi")).status).toBe(403);
+    expect((await new FakeElevenLabs(completions(), live.key).turn("hi")).status).toBe(400);
+  });
+
+  it("streams OpenAI-style SSE chunks ending in [DONE], and opens the call when the agent has no first message", async () => {
+    const call = new FakeElevenLabs(completions(), live.key, "sess-voice-000000002");
+    const r = await call.turn();
+    expect(r.status).toBe(200);
+    expect(r.contentType).toContain("text/event-stream");
+    expect(r.lines.at(-1)).toBe("data: [DONE]");
+    expect(r.chunks[0]).toMatchObject({ object: "chat.completion.chunk", model: "seller-bot", choices: [{ index: 0, delta: { role: "assistant" } }] });
+    expect(r.chunks.at(-1).choices[0].finish_reason).toBe("stop");
+    expect(r.reply).toBe("Welcome to Alpha Presses. Please tell me your 10-digit mobile number to get started.");
+    expect(requests).toHaveLength(0);
+  });
+
+  it("runs a whole call through the same bot: spoken mobile and OTP, buttons read out and shown beside the call", async () => {
+    const call = new FakeElevenLabs(completions(), live.key, "sess-voice-000000003");
+    call.messages.push({ role: "assistant", content: "Welcome to Alpha Presses. Please tell me your 10-digit mobile number." });
+
+    script.push(tool("send_otp", { mobile: "9876543210" }), text("I've sent an OTP to xxxxxx3210. Please say it."));
+    let r = await call.turn("nine eight seven six five four three two one zero");
+    // The buyer's words reached the bot as digits, with the voice-call rules in the turn.
+    const turn1 = requests.at(-2).messages.at(-1).content.at(-1).text as string;
+    expect(turn1).toContain("<buyer_message>\n9876543210\n</buyer_message>");
+    expect(turn1).toContain("This is a live voice call");
+    expect(r.reply).toBe("I've sent an OTP to the number ending 3210. Please say it.");
+
+    // ElevenLabs sends the same turn again: the same reply, and no new model call.
+    const before = requests.length;
+    call.messages.pop();
+    r = await call.turn(undefined);
+    expect(r.reply).toBe("I've sent an OTP to the number ending 3210. Please say it.");
+    expect(requests.length).toBe(before);
+
+    script.push(tool("verify_otp", { otp: "12345" }), text("You're verified. May I have your name?"));
+    r = await call.turn("one two three four five");
+    expect(r.reply).toBe("You're verified. May I have your name?");
+
+    script.push(
+      tool("save_lead", { name: "Ramesh", product: "", specs: [], requirements: "", quantity: "", buyer_type: "", firm: "", timeframe: "", city: "", complete: false }),
+      tool("show_options", { options: ["CNC press brake", "NC press brake"] }, "Thanks Ramesh. Which press brake do you need?"),
+    );
+    r = await call.turn("Ramesh");
+    expect(r.reply).toBe("Thanks Ramesh. Which press brake do you need? You can say CNC press brake or NC press brake.");
+
+    // The page shows the same buttons beside the call.
+    const ui = await (await fetch(`${base}/api/voice/${ALPHA}/ui?sessionId=sess-voice-000000003`)).json();
+    expect(ui.ui).toMatchObject({ chips: ["CNC press brake", "NC press brake"], askFor: null, leadStage: "captured" });
+
+    // The chat is in the Chats log as a voice call, with its lead.
+    const chat = db.listChats({ source: "voice" }, {}).rows[0]!;
+    expect(chat).toMatchObject({ seller: ALPHA, source: "voice", buyerName: "Ramesh" });
+  });
+
+  it("may say a listed price as indicative on a call, never in the widget or Bot API", async () => {
+    const call = new FakeElevenLabs(completions(), live.key, "sess-voice-000000004");
+    script.push(text("The CNC press brake is listed at ₹ 4,50,000 per piece. That's indicative; our team confirms the final quote."));
+    const r = await call.turn("what is the price of the cnc press brake");
+    const turn = requests.at(-1).messages.at(-1).content.at(-1).text as string;
+    expect(turn).toContain("Listed price (indicative; voice calls only): ₹ 4,50,000/Piece");
+    expect(r.reply).toContain("₹ 4,50,000");
+
+    // The same words in a text chat are replaced by the price guardrail, and the price isn't given to the model.
+    script.push(text("The CNC press brake is listed at ₹ 4,50,000 per piece."));
+    const chat = await fetch(`${base}/api/v1/bots/${ALPHA}/chat`, { method: "POST", headers: { "Content-Type": "application/json", "X-Bot-Key": live.key }, body: JSON.stringify({ sessionId: "text-chat-00000001", message: "what is the price of the cnc press brake" }) });
+    const body = await chat.json();
+    expect(body.reply).not.toContain("4,50,000");
+    expect(requests.at(-1).messages.at(-1).content.at(-1).text).not.toContain("4,50,000");
+  });
+
+  it("says a short filler when the first words are slow", async () => {
+    const call = new FakeElevenLabs(completions(), live.key, "sess-voice-000000005");
+    script.push({ ...text("Please tell me your mobile number."), delayMs: 200 });
+    const r = await call.turn("hello there");
+    expect(r.deltas[0]).toBe("Okay... ");
+    expect(r.reply).toBe("Okay... Please tell me your mobile number.");
+  });
+
+  it("starts a call from the seller's page with a signed URL, once the seller has an agent", async () => {
+    expect((await (await fetch(`${base}/api/voice/${ALPHA}`)).json()).enabled).toBe(false);
+    expect((await fetch(`${base}/api/voice/${ALPHA}/session`, { method: "POST" })).status).toBe(404);
+    db.setSetting(voiceAgentSetting(ALPHA), "agent_x");
+    expect((await (await fetch(`${base}/api/voice/${ALPHA}`)).json()).enabled).toBe(true);
+    const r = await fetch(`${base}/api/voice/${ALPHA}/session`, { method: "POST" });
+    const body = await r.json();
+    expect(body.signedUrl).toMatch(/^wss:\/\/api\.elevenlabs\.io\//);
+    expect(body.sessionId).toMatch(/^[A-Za-z0-9_-]{24}$/);
+    expect(signedUrlCalls.at(-1)).toEqual({ url: "https://api.elevenlabs.io/v1/convai/conversation/get-signed-url?agent_id=agent_x", key: "el-test-key" });
+    // The SDK's browser build is served from here.
+    const sdk = await fetch(`${base}/vendor/elevenlabs-client.js`);
+    expect(sdk.status).toBe(200);
+    expect((await sdk.text()).slice(0, 40)).toContain("ElevenLabsClient");
+  });
+});

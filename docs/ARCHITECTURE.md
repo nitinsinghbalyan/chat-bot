@@ -76,6 +76,8 @@ stateDiagram-v2
 
 `chatTurn` (`src/app.ts`) runs `runTurn` (Claude) below, or `runJevTurn` (`src/jevEngine.ts`, no LLM: Jev reads the message, the server picks the step and answers from templates) when the seller's Reply engine is set to Jev on `/admin`. Both return the same `TurnResult`. See docs/JEV.md.
 
+Voice calls (`src/voice.ts`, docs/VOICE.md) run the same `chatTurn`: ElevenLabs Agents calls `POST /api/v1/bots/<slug>/voice/v1/chat/completions` (OpenAI-format SSE) each turn, and the reply streams back as speech.
+
 ```mermaid
 sequenceDiagram
   participant W as Widget

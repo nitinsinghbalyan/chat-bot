@@ -1,0 +1,67 @@
+# Voice calls (ElevenLabs Agents)
+
+A buyer presses **Talk to us** on a seller's page and talks to the seller's bot in a live voice call: they speak freely and can interrupt. ElevenLabs Agents does the listening, speaking and turn-taking. **This bot writes every reply**, through the same chat turn as the widget: same knowledge, prompts, guardrails, spec questions, closing steps and lead saving. Voice is a channel, not a second bot; the seller's Reply engine (Haiku or Jev only) applies to calls too.
+
+Code: `src/voice.ts` (endpoints), `public/voice.js` (the call button and panel). Tests: `tests/voice.test.ts`.
+
+## How a call works
+
+1. The page asks this server for a call (`POST /api/voice/<slug>/session`). The server gets a **signed URL** from ElevenLabs with `ELEVENLABS_API_KEY`, so the agent can stay private, and makes a fresh session id.
+2. The page starts the call with the ElevenLabs browser SDK (`Conversation.startSession({ signedUrl, customLlmExtraBody: { sessionId } })`). The SDK's browser build is served from this server at `/vendor/elevenlabs-client.js`.
+3. On each turn, ElevenLabs calls the agent's **Custom LLM**: `POST <this server>/api/v1/bots/<slug>/voice/v1/chat/completions`, OpenAI format, streamed.
+   - It sends the whole conversation plus `elevenlabs_extra_body.sessionId`.
+   - The buyer's newest words become one bot turn in that session.
+   - The reply streams back as SSE `data: {...}` chunks, ending with `data: [DONE]`.
+   - If the first words take more than 0.9 s, a short filler ("Okay... ") is spoken first.
+   - If ElevenLabs asks again for words already answered, the same reply is replayed and nothing runs twice.
+4. **Beside the call**, the page shows the live transcript and, from `GET /api/voice/<slug>/ui`, the latest turn's reply buttons, product cards and summary card. The buttons are also read out ("You can say NC or CNC."). A tapped button is sent through the call as the buyer's answer.
+
+Every call is in `/admin/chats` under **Voice call**, and in Langfuse with the tag `voice`.
+
+## Rules on a call (decided Dec 9)
+
+- **Login is the same as the widget:** the bot asks for the mobile number and sends the OTP (demo `12345`). The caller says both; numbers said as words ("nine eight seven…", "ek do teen…", "double five") are read as digits.
+- **Price:** on a call only, the bot may say a product's **listed rate as indicative** ("listed at ₹ 4,50,000 per piece; it's indicative, our team confirms the final quote").
+  - The rate comes from the seller's export (`price_text`), and the output guardrail lets through only those listed amounts.
+  - Never a discount, a competitor match, a rate lock, a GST rate or a total.
+  - In the widget and the Bot API, the bot still never states a price.
+- **Buttons and cards:** read out, and shown beside the call.
+
+## Set up a seller (first: Chemi Protect Engineers)
+
+1. Upload the seller's export on `/admin` (**+ Add seller**), as for any seller. Seller files are never committed to the repo.
+2. On the seller's page, in the **Bot API** card, generate a **Live** key. It is shown once; copy it straight into ElevenLabs in step 3, and never paste it into a chat.
+3. In ElevenLabs (elevenlabs.io → Agents), create an agent and set:
+
+   | Setting | Value |
+   |---|---|
+   | LLM | **Custom LLM** |
+   | Server URL | `https://<your host>/api/v1/bots/<slug>/voice/v1`: the **Voice calls** card on the seller's page shows the exact URL. ElevenLabs adds `/chat/completions`; the server also accepts the URL without `/v1`. |
+   | Model ID | `seller-bot` (any value works; the server echoes it) |
+   | API key | a new **secret** holding the Live key from step 2. ElevenLabs sends it as `Authorization: Bearer …` |
+   | Custom LLM extra body | **on**. The page passes the session id this way; without it every turn is refused with HTTP 400 |
+   | Authentication (Security) | **on**, so calls start only from a signed URL issued by this server |
+   | Language | English. Add Hindi as an additional language if the seller's buyers speak Hindi or Hinglish (the bot replies in the buyer's language) |
+   | First message | "Welcome to <seller>. Please tell me your 10-digit mobile number to get started." If left empty, the server says this itself on the first turn |
+   | System prompt | not used: this bot's own prompts apply. Leave a one-line description |
+   | Voice | any voice the seller likes |
+
+   The labels above are from ElevenLabs' docs as read on 9 Dec 2026; the UI may word them slightly differently.
+4. Copy the agent's id (`agent_…`) into the **Voice calls** card on the seller's page and save. The **Talk to us** button appears on the seller's pages once the server has `ELEVENLABS_API_KEY`.
+
+To turn calls off for a seller, clear the agent id and save.
+
+## Server settings (env vars)
+
+| Variable | Needed | What |
+|---|---|---|
+| `ELEVENLABS_API_KEY` | yes | The ElevenLabs API key, for signed call URLs. Add it as a secret on the server (Render → Environment). Voice is off without it. |
+| `ELEVENLABS_BASE_URL` | no | Default `https://api.elevenlabs.io`. Change only for an ElevenLabs data-residency region. |
+
+The Custom LLM endpoint is authenticated with the seller's own bot key, as the Bot API is. It allows 120 requests a minute per key; a call uses one request per buyer turn.
+
+## Known limits
+
+- Phone-line calls (Twilio, SIP) aren't wired; calls start from the seller's page in a browser.
+- The microphone needs HTTPS and the buyer's permission. A buyer who refuses it sees a note in the panel.
+- Speech recognition can mishear a mobile number: the OTP step catches a wrong number, as in the chat.

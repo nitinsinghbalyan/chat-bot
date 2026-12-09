@@ -47,6 +47,7 @@ chat-bot/
 │
 ├── public/                    Static files served as-is
 │   ├── widget.js        ~650  Chat widget (bottom-right): SSE stream, chips, cards, OTP, summary card, one feedback vote
+│   ├── voice.js         ~330  "Talk to us" voice call button and panel (ElevenLabs SDK): live transcript, buttons, cards and summary beside the call
 │   ├── site.css         ~220  Styles for the generated seller websites and directory
 │   ├── admin.css        ~400  Styles for /admin (teal design tokens, cards, sellers table, seller page, dark mode)
 │   └── demo.html              Local page to try the widget
@@ -71,6 +72,7 @@ chat-bot/
 │   ├── jevEngine.ts     ~630  Jev reply engine (no LLM): login, product, spec questions, closing steps and summary from templates
 │   ├── jevTurn.ts       ~150  The engine's one Jev request per message: product, intent, language, chosen option, FAQ
 │   ├── templates.ts     ~70   The engine's replies in English and Hinglish
+│   ├── voice.ts         ~290  Voice calls: ElevenLabs Custom LLM endpoint (SSE), signed call URLs, the panel's side channel
 │   ├── botKeys.ts        ~20  Bot API keys: generate, hash, shape check
 │   ├── claude.ts        ~370  The chat turn loop: builds per-turn blocks, streams Claude, runs tools, ends on show_options
 │   ├── tools.ts         ~370  Tool definitions and handlers: save_lead (with the completion guard `notComplete`), show_options, share_media; lead status text; summary card

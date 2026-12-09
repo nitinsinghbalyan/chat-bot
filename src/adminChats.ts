@@ -25,7 +25,7 @@ export interface ChatsDeps {
   sessionLink: (langfuseSession: string) => string;
 }
 
-export const SOURCE_LABEL: Record<ChatSource, string> = { website: "Website", embedded: "Embedded", api: "Bot API", test: "Test run" };
+export const SOURCE_LABEL: Record<ChatSource, string> = { website: "Website", embedded: "Embedded", api: "Bot API", voice: "Voice call", test: "Test run" };
 const PER_PAGE = 50;
 
 const usd = (n: number) => (n === 0 ? "$0" : n < 0.01 ? `$${n.toFixed(5)}` : n < 1 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`);
