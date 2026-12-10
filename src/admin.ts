@@ -1334,8 +1334,8 @@ ${DROPZONE_SCRIPT}
           .map((r) => `<tr><td>${esc(r.question)}</td><td>${esc(r.answer)}</td><td>${esc([...(r.sellers ?? []), ...r.categories].join(", ") || "all sellers")}</td></tr>`)
           .join("")}</tbody></table></details>`
       : "";
-    return `<section class="panel" id="faq">
-<div class="row"><div><h2>Common FAQ (Excel)</h2><p class="muted small">One sheet for every seller with the columns <b>Question</b>, <b>Answer</b> and optionally <b>Seller</b> (name, slug or IndiaMART seller id) and <b>Category</b>. A row with a seller is used only for that seller, a row with a category only for sellers that deal in it; <code>{seller_name}</code> is filled in. The bot looks up the rows that match each buyer message; the guardrails still apply, and rows that state a price are left out.</p></div>
+    return `<div class="tab-panel" id="faq" role="tabpanel" aria-labelledby="tab-faq" hidden>
+<div class="row"><div><h2 class="sr-only">Common FAQ (Excel)</h2><p class="muted small">One sheet for every seller with the columns <b>Question</b>, <b>Answer</b> and optionally <b>Seller</b> (name, slug or IndiaMART seller id) and <b>Category</b>. A row with a seller is used only for that seller, a row with a category only for sellers that deal in it; <code>{seller_name}</code> is filled in. The bot looks up the rows that match each buyer message; the guardrails still apply, and rows that state a price are left out.</p></div>
 <div class="btn-row">${f ? `<a class="btn small" href="/admin/faq.${f.format}">Download</a><form class="inline" method="post" action="/admin/faq/delete" onsubmit="return confirm('Remove the common FAQ? The bot stops using it from the next message.')"><button class="btn small" type="submit">Remove</button></form>` : ""}</div></div>
 <p>${f ? `${esc(f.summary)} · uploaded ${esc(ago(f.uploadedAt))} <span class="muted small">(${esc(fmtIST(f.uploadedAt))})</span>` : "No FAQ uploaded."}</p>
 ${perSeller ? `<p class="muted small">Sheet rows used per seller (their own product FAQs from the KB JSON come on top): ${perSeller}</p>` : ""}
@@ -1347,7 +1347,7 @@ ${preview}
   <div class="dz-text">Drop an Excel (.xlsx) or CSV file here or <b>choose a file</b> to ${f ? "replace" : "upload"} the FAQ</div>
 </div>
 <div class="dz-result" aria-live="polite"></div>
-</section>`;
+</div>`;
   }
 
   // ---- Knowledge base JSON (per seller) ----
@@ -1428,31 +1428,59 @@ ${preview}
   const noteField = `<div class="field note-field"><label for="note">What changed? <span class="muted small">(optional, kept in the version history)</span></label><input type="text" id="note" name="note" maxlength="200" placeholder="e.g. shorter replies, ask mobile number first"></div>`;
   const versionLabel = (v: PromptVersion) => `v${v.number}`;
 
-  /** The Versions panel: newest first, the one in use badged Active, each with View and Restore. */
+  /** The Versions panel: newest first, the one in use badged Active, each with Compare (the diff) and Restore. */
   function versionsPanel(scope: string, current: { a: string; b: string }): string {
     const versions = db.listPromptVersions(scope);
     if (!versions.length) return "";
     const active = activeVersionId(versions, current.a, current.b);
+    const builtIn = versions.filter((v) => v.source === "built-in").length;
     const rows = versions
       .map((v) => {
         const [label, tone] = SOURCE_LABEL[v.source];
-        return `<tr${v.id === active ? ' class="active"' : ""}>
-  <td><b>${versionLabel(v)}</b>${v.id === active ? ` ${badge("Active", "ok")}` : ""}</td>
-  <td class="nowrap">${esc(fmtIST(v.createdAt))}</td>
-  <td>${badge(label, tone)}</td>
-  <td class="muted">${esc(v.note)}</td>
-  <td class="nowrap actions"><a class="btn small" href="/admin/prompts/versions/${v.id}">View</a>${
+        const when = v.createdAt ? new Date(v.createdAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true }) : "";
+        return `<li class="ver${v.id === active ? " active" : ""}">
+  <span class="ver-dot" aria-hidden="true"></span><span class="ver-main"><span class="ver-line"><b>${versionLabel(v)}</b>${v.id === active ? ` ${badge("Active", "ok")}` : ""}<span class="ver-when" title="${esc(fmtIST(v.createdAt))}">${esc(when)}</span></span><span class="lbl">${esc(label)}${v.note ? ` · ${esc(v.note)}` : ""}</span></span>
+  <span class="ver-acts"><a href="/admin/prompts/versions/${v.id}">Compare</a>${
     v.id === active
       ? ""
-      : `<form class="inline" method="post" action="/admin/prompts/versions/${v.id}/restore" onsubmit="return confirm('Restore ${versionLabel(v)}? It becomes the prompt in use straight away.')"><button class="btn small" type="submit">Restore</button></form>`
-  }</td>
-</tr>`;
+      : `<form class="inline" method="post" action="/admin/prompts/versions/${v.id}/restore" onsubmit="return confirm('Restore ${versionLabel(v)}? It becomes the prompt in use straight away.')"><button class="link-btn" type="submit">Restore</button></form>`
+  }</span>
+</li>`;
       })
       .join("");
-    return `<section class="panel versions" id="versions"><h2>Versions</h2>
-<p class="muted small">Every save, reset, restore and shipped default is kept (the newest 50). View compares a version with what's in use now.</p>
-<div class="table-wrap"><table><thead><tr><th>Version</th><th>When</th><th>Type</th><th>Note</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+    return `<aside class="card versions cols-aside" id="versions" aria-label="Versions"><div class="card-head"><div><h2>Versions</h2></div><span class="lbl">newest 50 kept</span></div>
+<ul class="ver-list">${rows}</ul>
+<p class="lbl">Every save, reset, restore and shipped default is kept${builtIn ? `; ${builtIn} ${builtIn === 1 ? "is a built-in default" : "are built-in defaults"} shipped with a deploy` : ""}. Compare shows a version against what's in use now.</p></aside>`;
   }
+
+  /** "Jump to" links for a prompt's headings ("# Style", "1. Price"); the script selects that line in the textarea. */
+  function jumpNav(target: string, text: string, label: string): string {
+    const heads = text.split("\n").map((l) => l.trim()).filter((l) => /^(#{1,3} \S.{0,70}|\d{1,2}\. [A-Z][^.]{0,60})$/.test(l));
+    if (!heads.length) return "";
+    return `<nav class="jump" aria-label="${esc(label)}"><span class="lbl">${esc(label)}</span>${heads.map((h) => `<button type="button" class="jump-btn" data-jump="${esc(target)}" data-line="${esc(h)}">${esc(h.replace(/^#+\s*/, ""))}</button>`).join("")}</nav>`;
+  }
+
+  const PROMPT_TABS_SCRIPT = `<script>
+(function () {
+  var tabs = document.querySelectorAll("[role=tab]");
+  function show(id) {
+    tabs.forEach(function (t) { var on = t.getAttribute("aria-controls") === id; t.setAttribute("aria-selected", String(on)); t.tabIndex = on ? 0 : -1; var p = document.getElementById(t.getAttribute("aria-controls")); if (p) p.hidden = !on; });
+    var foot = document.querySelector("[data-foot]"); if (foot) foot.hidden = id === "faq";
+  }
+  tabs.forEach(function (t) { t.addEventListener("click", function () { show(t.getAttribute("aria-controls")); history.replaceState(null, "", "#" + t.getAttribute("aria-controls")); }); });
+  var h = location.hash.slice(1);
+  if (tabs.length) show(document.getElementById("tab-" + h) ? h : tabs[0].getAttribute("aria-controls"));
+  document.querySelectorAll("[data-jump]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var ta = document.getElementById(b.getAttribute("data-jump")), line = b.getAttribute("data-line");
+      var i = ta.value.indexOf(line); if (i < 0) return;
+      ta.focus(); ta.setSelectionRange(i, i + line.length);
+      var lh = parseFloat(getComputedStyle(ta).lineHeight) || 20;
+      ta.scrollTop = Math.max(0, ta.value.slice(0, i).split("\\n").length - 2) * lh;
+    });
+  });
+})();
+</script>`;
 
   /** Changed lines with 2 lines of context; longer unchanged stretches fold into one "… N unchanged lines" row. */
   function diffHtml(lines: ReturnType<typeof diffLines>): string {
@@ -1575,7 +1603,8 @@ ${isActive ? "" : `<form method="post" action="/admin/prompts/versions/${v.id}/r
 ${opts.saved ? '<div class="flash ok">✓ Saved. New chat turns use these prompts straight away.</div>' : ""}
 ${opts.restored ? `<div class="flash ok">✓ Restored v${esc(opts.restored)}. New chat turns use it straight away.</div>` : ""}
 ${opts.error ? `<div class="flash err">${esc(opts.error)}</div>` : ""}
-<form method="post" action="/admin/sellers/${slug}/prompts" class="panel">
+<div class="cols prompts-cols">
+<form method="post" action="/admin/sellers/${slug}/prompts" class="panel cols-main">
 ${box(
   "system",
   "System prompt: brand persona",
@@ -1594,6 +1623,7 @@ ${noteField}
 <div class="btn-row"><button class="btn primary" type="submit">Save</button><button class="btn" type="submit" name="clear" value="1" onclick="return confirm('Reset both prompts to this seller\\'s default?')">Reset to default</button><span class="muted small">${updated ? `Last saved ${esc(fmtIST(updated))}` : hasDefault ? `Using the default from <code>persona.json</code>` : "Not saved yet"}</span></div>
 </form>
 ${versionsPanel(sellerScope(seller.config.slug), { a: seller.persona.system, b: seller.persona.user })}
+</div>
 <details class="panel preview"><summary>Full system prompt preview (as the assistant sees it)</summary><pre>${esc(seller.systemPrompt)}</pre></details>
 ${counterScript()}`,
       "sellers",
@@ -1626,42 +1656,63 @@ ${counterScript()}`,
 
   // ---- Common system prompt and guardrails (every seller) ----
 
-  function commonForm(values: { system: string; guardrails: string }, opts: { saved?: boolean; errors?: string[]; restored?: string } = {}): string {
+  function commonForm(values: { system: string; guardrails: string }, opts: { saved?: boolean; errors?: string[]; restored?: string; preview?: string } = {}): string {
     const sys = db.getPlatformPrompt("system");
     const gr = db.getPlatformPrompt("guardrails");
     const own = sellers.list().filter((s) => s.ownGuardrails !== null);
-    const preview = sellers.list()[0];
+    const preview = (opts.preview && sellers.get(opts.preview)) || sellers.list()[0];
+    const n = sellers.size;
+    const all = n === 1 ? "the 1 seller" : `all ${n} sellers`;
+    const versions = db.listPromptVersions(COMMON_SCOPE);
+    const activeId = activeVersionId(versions, sellers.common.system, sellers.common.guardrails);
+    const activeV = versions.find((v) => v.id === activeId);
+    const tab = (id: string, label: string) => `<button class="tab" type="button" role="tab" id="tab-${id}" aria-controls="${id}" aria-selected="false">${label}</button>`;
+    const previewOptions = sellers.list().map((s) => `<option value="${esc(s.config.slug)}"${preview && s.config.slug === preview.config.slug ? " selected" : ""}>${esc(s.config.name)}</option>`).join("");
     return shell(
       "Common prompts",
-      `<div class="page-head"><div><h1>Common system prompt and guardrails</h1><p class="muted">These apply to <b>${sellers.size === 1 ? "the 1 seller" : `all ${sellers.size} sellers`}</b>. Each seller adds its own knowledge base and brand persona on top.${own.length ? ` Sellers with their own <code>guardrails.md</code> keep it: ${own.map((s) => esc(s.config.name)).join(", ")}.` : ""}</p></div></div>
+      `<div class="page-head"><div><h1>Common prompts</h1><p>These apply to <b>${all}</b>. Each seller adds its own knowledge base and brand persona on top.${own.length ? ` Sellers with their own <code>guardrails.md</code> keep it: ${own.map((s) => esc(s.config.name)).join(", ")}.` : ""}</p></div>
+${preview ? `<form method="get" action="/admin/prompts" class="preview-pick"><label for="preview-seller">Preview full prompt for</label><select id="preview-seller" name="preview">${previewOptions}</select><button class="btn" type="submit" formaction="/admin/prompts#preview">Open preview</button></form>` : ""}</div>
 ${opts.saved ? '<div class="flash ok">✓ Saved. Every seller uses these from the next chat turn.</div>' : ""}
 ${opts.restored ? `<div class="flash ok">✓ Restored v${esc(opts.restored)}. Every seller uses it from the next chat turn.</div>` : ""}
 ${opts.errors?.length ? `<div class="flash err">Not saved:<ul>${opts.errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>` : ""}
-<form method="post" action="/admin/prompts" class="panel">
-<div class="field">
-  <label for="system">System prompt (common) ${badge(sys ? `edited ${fmtIST(sys.updatedAt)}` : "default: prompts/system.md", sys ? "info" : "")}</label>
-  <span class="hint">Placeholders filled per seller: ${REQUIRED_PLACEHOLDERS.map((p) => `<code>{{${p}}}</code>`).join(" ")} (required) and <code>{{SELLER_NAME}}</code>.</span>
-  <textarea id="system" name="system" rows="22">${esc(values.system)}</textarea>
-</div>
-<div class="field">
-  <label for="guardrails">Chat guardrails (common) ${badge(gr ? `edited ${fmtIST(gr.updatedAt)}` : "default: prompts/guardrails.md", gr ? "info" : "")}</label>
-  <span class="hint">Inserted at <code>{{GUARDRAILS}}</code>. Code-level checks (prices, freight, contacts, stock, payment and ID, delivery, GST) run on every reply whatever this text says.</span>
-  <textarea id="guardrails" name="guardrails" rows="18">${esc(values.guardrails)}</textarea>
-</div>
-${noteField}
-<div class="btn-row"><button class="btn primary" type="submit">Save for all sellers</button><button class="btn" type="submit" name="reset" value="1" onclick="return confirm('Reset both to the defaults in prompts/?')">Reset to defaults</button></div>
-</form>
+<div class="cols prompts-cols">
+<section class="card tabs-card cols-main">
+  <div class="tablist" role="tablist" aria-label="Prompt part">${tab("p-system", "System prompt")}${tab("p-guardrails", "Guardrails")}${d.faq ? tab("faq", "FAQ sheet") : ""}</div>
+  <form method="post" action="/admin/prompts" id="common-form">
+  <div class="tab-panel" id="p-system" role="tabpanel" aria-labelledby="tab-p-system">
+    <div class="tags prompt-meta"><span class="tag mono">prompts/system.md</span>${sys ? `<span class="tag info">edited ${esc(fmtIST(sys.updatedAt))}</span>` : `<span class="tag ok">${activeV ? `${versionLabel(activeV)} · ` : ""}default</span>`}<span class="lbl push">Filled per seller:</span>${REQUIRED_PLACEHOLDERS.map((p) => `<span class="tag info mono">{{${p}}}</span>`).join("")}<span class="tag mono">{{SELLER_NAME}}</span></div>
+    ${jumpNav("system", values.system, "Jump to")}
+    <label for="system" class="sr-only">System prompt (common)</label>
+    <textarea id="system" name="system" rows="22">${esc(values.system)}</textarea>
+  </div>
+  <div class="tab-panel" id="p-guardrails" role="tabpanel" aria-labelledby="tab-p-guardrails" hidden>
+    <div class="tags prompt-meta"><span class="tag mono">prompts/guardrails.md</span>${gr ? `<span class="tag info">edited ${esc(fmtIST(gr.updatedAt))}</span>` : '<span class="tag ok">default</span>'}<span class="lbl push">Inserted at <code>{{GUARDRAILS}}</code></span></div>
+    <div class="note-strip">${icon("info", 16)}<span>Code-level checks for prices, freight, contacts, stock, payment and ID, delivery and GST run on every reply, whatever this text says.</span></div>
+    ${jumpNav("guardrails", values.guardrails, "Rules")}
+    <label for="guardrails" class="sr-only">Chat guardrails (common)</label>
+    <textarea id="guardrails" name="guardrails" rows="18">${esc(values.guardrails)}</textarea>
+  </div>
+  <div class="tab-foot" data-foot>
+    <div class="field note-field"><label for="note">What changed? <span class="muted small">Optional, kept in the version history</span></label><input type="text" id="note" name="note" maxlength="200" placeholder="e.g. shorter replies, ask mobile number first"></div>
+    <button class="btn" type="submit" name="reset" value="1" onclick="return confirm('Reset both to the defaults in prompts/?')">Reset to default</button>
+    <button class="btn primary" type="submit">Save for ${all}</button>
+  </div>
+  </form>
+  ${faqPanel()}
+</section>
 ${versionsPanel(COMMON_SCOPE, { a: sellers.common.system, b: sellers.common.guardrails })}
-${faqPanel()}
+</div>
 ${DROPZONE_SCRIPT}
-${preview ? `<details class="panel preview"><summary>Preview: full system prompt for ${esc(preview.config.name)}</summary><pre>${esc(preview.systemPrompt)}</pre></details>` : ""}`,
+${preview ? `<details class="panel preview" id="preview"${opts.preview ? " open" : ""}><summary>Preview: full system prompt for ${esc(preview.config.name)}</summary><pre>${esc(preview.systemPrompt)}</pre></details>` : ""}
+${PROMPT_TABS_SCRIPT}`,
       "prompts",
     );
   }
 
   app.get("/admin/prompts", requireAdmin, (req, res) => {
     const restored = typeof req.query.restored === "string" && /^\d+$/.test(req.query.restored) ? req.query.restored : undefined;
-    res.send(commonForm(sellers.common, { saved: req.query.saved === "1", restored }));
+    const preview = typeof req.query.preview === "string" && sellers.get(req.query.preview) ? req.query.preview : undefined;
+    res.send(commonForm(sellers.common, { saved: req.query.saved === "1", restored, preview }));
   });
 
   app.post("/admin/prompts", requireAdmin, sameOriginPost, express.urlencoded({ extended: false, limit: "256kb" }), (req, res) => {
