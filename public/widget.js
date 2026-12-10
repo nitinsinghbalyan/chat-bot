@@ -840,8 +840,13 @@
             },
             onMessage: function (p) {
               if (me.ended || !p || !p.message) return;
-              if (p.role === "user" || p.source === "user") heard(me, p.message);
-              else agentSaid(me, p.message);
+              if (p.role === "user" || p.source === "user") {
+                // A silence comes as "..." : not an answer, so the buttons stay.
+                if (!hasWords(p.message)) return;
+                // A tapped button or typed words already shown (the call may echo them back as a transcript).
+                if (me.lastSent && sameWords(me.lastSent.text, p.message) && Date.now() - me.lastSent.at < 8000) return void (me.lastSent = null);
+                heard(me, p.message);
+              } else agentSaid(me, p.message);
             },
           });
         });
@@ -1084,6 +1089,16 @@
     if ((cards.length || ui.summary || (ui.chips && ui.chips.length)) && !stageEl.hidden) stageDot.hidden = false;
   }
 
+  /** Letters or digits in any script: "..." (a silence on the call) has none. */
+  function hasWords(text) {
+    return /[\p{L}\p{N}]/u.test(String(text || ""));
+  }
+  function wordsOf(text) {
+    return String(text || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  }
+  function sameWords(a, b) {
+    return wordsOf(a) === wordsOf(b);
+  }
   /** The buyer's words, heard on the call (or typed or tapped during it). */
   function heard(me, text, tapped, typed) {
     if (current !== me.slug) return;
@@ -1096,7 +1111,10 @@
     state.history.push(spoken ? { who: "me", text: text, voice: true } : { who: "me", text: text });
     me.pending = null;
     me.skipAgentUntil = 0;
+    // The last few things the buyer said, for telling a late turn's buttons from the current ones.
+    me.heardLog = (me.heardLog || []).concat(wordsOf(text)).slice(-6);
     persist();
+    // Answered: the buttons go (the next turn brings its own).
     stagePillsEl.innerHTML = "";
     captionMe(text);
     setStage("thinking");
@@ -1112,6 +1130,7 @@
     } catch (e) {
       return;
     }
+    call.lastSent = { text: text, at: Date.now() };
     input.value = "";
     heard(call, text, tapped, true);
     updateGo();
@@ -1181,6 +1200,19 @@
       addSummary(ui.summary);
       where.summary = log.children.length > before ? log.children[before] : null;
     }
+    // The buyer already answered by voice before this turn's buttons arrived: don't offer them again.
+    // (Only when the turn clearly answered something said before the latest words; a transcript that
+    // doesn't match anything never hides the buttons.)
+    var stale = false;
+    if (ui.heard && me.heardLog && me.heardLog.length > 1) {
+      var said = wordsOf(ui.heard);
+      var latest = me.heardLog[me.heardLog.length - 1];
+      var earlier = me.heardLog.slice(0, -1).some(function (h) {
+        return h && said.slice(-h.length) === h;
+      });
+      stale = earlier && said.slice(-latest.length) !== latest;
+    }
+    if (stale) ui = Object.assign({}, ui, { chips: [] });
     stagePills(ui, where);
     var chips = ui.chips && ui.chips.length ? ui.chips : null;
     if (chips) {

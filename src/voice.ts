@@ -41,6 +41,8 @@ export interface VoiceUi {
   summary?: TurnResult["summary"];
   askFor: TurnResult["askFor"];
   leadStage: string;
+  /** The buyer's words this turn answered: the widget skips the buttons when the buyer has spoken again since. */
+  heard?: string;
 }
 
 /** Kept on the session's lead (persisted with it): which buyer words were answered, and the last reply. */
@@ -184,6 +186,9 @@ export function spokenOptions(reply: string, chips: string[], hinglish: boolean)
 }
 
 /** The buyer's newest words: the user messages after the last assistant message. */
+/** True when the text has a letter or a digit (in any script): "...", "…" or "-" are a silence. */
+export const hasWords = (text: string) => /[\p{L}\p{N}]/u.test(text);
+
 function trailingUserText(messages: unknown): string {
   if (!Array.isArray(messages)) return "";
   const out: string[] = [];
@@ -193,7 +198,8 @@ function trailingUserText(messages: unknown): string {
     if (m?.role !== "user") continue;
     const c = m.content;
     const text = typeof c === "string" ? c : Array.isArray(c) ? c.map((p: { text?: unknown }) => (typeof p?.text === "string" ? p.text : "")).join(" ") : "";
-    if (text.trim()) out.unshift(text.trim());
+    // ElevenLabs writes a silent turn as "..." : no words, so not an answer.
+    if (hasWords(text)) out.unshift(text.trim());
   }
   return out.join(" ").slice(0, 1000);
 }
@@ -210,9 +216,27 @@ export function soundsHindi(text: string): boolean {
  * What to say when the call asks for a reply without new words from the buyer (they went quiet):
  * the open question of the last reply again, after a short "still here".
  */
+/** The last question in a reply ("Kaunsi length chahiye?"), or "". */
+export function lastQuestion(reply: string): string {
+  return ((reply.match(/[^.?!]+[?]/g) ?? []).at(-1) ?? "").trim();
+}
+const qWords = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/**
+ * The buttons for a turn whose reply has none: the last turn's, when the buyer didn't pick one of
+ * them and the reply asks the same question again (they asked something on the side). Otherwise none.
+ */
+export function carriedChips(prev: { reply?: string; chips?: string[] } | undefined, said: string, reply: string): string[] {
+  if (!prev?.chips?.length || !prev.reply) return [];
+  const q = qWords(lastQuestion(prev.reply));
+  if (!q || qWords(lastQuestion(reply)) !== q) return [];
+  const w = qWords(said);
+  if (prev.chips.some((c) => w.includes(qWords(c)))) return [];
+  return prev.chips;
+}
+
 export function nudge(lastReply: string, hinglish: boolean): string {
-  const sentences = lastReply.match(/[^.?!]+[?]/g) ?? [];
-  const q = sentences.at(-1)?.trim() ?? "";
+  const q = lastQuestion(lastReply);
   if (hinglish) return q ? `Ji, boliye. ${q}` : "Ji, boliye.";
   return q ? `I'm still here. ${q}` : "I'm still here. Please go ahead.";
 }
@@ -319,7 +343,9 @@ export function mountVoice(app: Express, d: VoiceDeps) {
       const raw = trailingUserText(body.messages);
       // Until save_lead records the language, guess it from the caller's words (so a Hindi call's first filler is "Ji...").
       const hinglish = lang ? lang === "hinglish" || lang === "hindi" : soundsHindi(raw);
-      const userCount = Array.isArray(body.messages) ? (body.messages as Array<{ role?: string }>).filter((m) => m?.role === "user").length : 0;
+      const userCount = Array.isArray(body.messages)
+        ? (body.messages as Array<{ role?: string; content?: unknown }>).filter((m) => m?.role === "user" && (typeof m.content !== "string" || hasWords(m.content))).length
+        : 0;
       let spoken = "";
       const out = stream ? sseWriter(res, model) : null;
       const say = (t: string) => {
@@ -378,6 +404,8 @@ export function mountVoice(app: Express, d: VoiceDeps) {
         const options = spokenOptions(result.text, result.askFor ? [] : result.chips, sLang === "hinglish" || sLang === "hindi");
         if (options) say(`${/\s$/.test(spoken) ? "" : " "}${options}`);
         const v = ((s.lead as { voice?: VoiceState }).voice ??= {});
+        const prevUi = v.callId === given ? v.ui : undefined;
+        const chips = result.askFor ? [] : result.chips.length ? result.chips : carriedChips(prevUi, raw, result.text);
         v.callId = given;
         v.lastUserText = raw;
         v.lastUserCount = userCount;
@@ -385,11 +413,12 @@ export function mountVoice(app: Express, d: VoiceDeps) {
         v.ui = {
           turn: s.turns,
           reply: result.text,
-          chips: result.askFor ? [] : result.chips,
+          chips,
           cards: result.cards.map((c) => ({ type: c.type, title: c.title, url: c.url, thumb: c.thumb ?? null, subtitle: c.subtitle, embed: c.embed ?? null })),
           ...(result.summary ? { summary: result.summary } : {}),
           askFor: result.askFor,
           leadStage: s.lead.stage,
+          heard: raw,
         };
         d.sessions.save(s);
       } catch (err) {
