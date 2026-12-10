@@ -25,12 +25,25 @@ export interface ChatsDeps {
   sessionLink: (langfuseSession: string) => string;
 }
 
+const SEARCH_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>';
+
 export const SOURCE_LABEL: Record<ChatSource, string> = { website: "Website", embedded: "Embedded", api: "Bot API", voice: "Voice call", test: "Test run" };
 const PER_PAGE = 50;
 
 const usd = (n: number) => (n === 0 ? "$0" : n < 0.01 ? `$${n.toFixed(5)}` : n < 1 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`);
 const int = (n: number) => Math.round(n).toLocaleString("en-IN");
 const ms = (n: number) => `${int(n)} ms`;
+/** "10 Dec" and "12:06 pm" in IST. */
+function dayTime(v: string): { day: string; time: string } {
+  const dt = new Date(v);
+  if (isNaN(dt.getTime())) return { day: "", time: "" };
+  return {
+    day: dt.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" }),
+    time: dt.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit", hour12: true }),
+  };
+}
+/** "••••3407": the list shows only a mobile's last four digits; the chat page shows it in full. */
+const maskMobile = (m: string | null | undefined) => (m ? `••••${m.replace(/\D/g, "").slice(-4)}` : "");
 const pct = (n: number, d: number) => (d ? `${Math.round((100 * n) / d)}%` : "–");
 
 /** A chat's turns in the report's shape (a chat is one scenario attempt). */
@@ -169,9 +182,11 @@ export function mountChats(app: Express, d: ChatsDeps) {
     const { rows, total } = db.listChats(f, { limit: PER_PAGE, offset: (f.page - 1) * PER_PAGE });
     const counts = db.chatCounts(f.seller);
     const all = Object.values(counts).reduce((a, b) => a + b, 0);
-    const chip = (tag: ChatSource | undefined, label: string, n: number) =>
-      `<a class="chip" href="/admin/chats${esc(qsOf({ seller: f.seller, source: tag, q: f.q }))}" aria-pressed="${f.source === tag && !(tag === undefined && f.runId)}">${esc(label)} <span class="n">${int(n)}</span></a>`;
-    const chips = [chip(undefined, "All", all), ...CHAT_SOURCES.map((s) => chip(s, SOURCE_LABEL[s] + (s === "test" ? "s" : ""), counts[s]))].join("");
+    const chip = (tag: ChatSource | undefined, label: string, n: number) => {
+      const on = f.source === tag && !(tag === undefined && f.runId);
+      return `<a class="seg" href="/admin/chats${esc(qsOf({ seller: f.seller, source: tag, q: f.q }))}"${on ? ' aria-current="page"' : ""}>${esc(label)} <span class="n">${int(n)}</span></a>`;
+    };
+    const chips = [chip(undefined, "All", all), ...CHAT_SOURCES.map((s) => chip(s, s === "voice" ? "Voice" : SOURCE_LABEL[s] + (s === "test" ? "s" : ""), counts[s]))].join("");
     const sellerOptions = [`<option value="">All sellers</option>`, ...sellers.list().map((s) => `<option value="${esc(s.config.slug)}"${s.config.slug === f.seller ? " selected" : ""}>${esc(s.config.name)}</option>`)].join("");
     const runs = f.source === "test" ? db.chatRuns(f.seller) : [];
     const runSelect = runs.length
@@ -182,12 +197,26 @@ export function mountChats(app: Express, d: ChatsDeps) {
     const summary = f.runId ? runSummary(f.runId, runTurns(db.chatTurnsFor({ runId: f.runId, seller: f.seller })), db.listChats({ runId: f.runId, seller: f.seller }, { limit: 100_000 }).rows, esc(qsOf({ runId: f.runId, seller: f.seller }))) : "";
 
     const testCols = rows.some((r) => r.expectedProduct);
-    const body = rows
-      .map((c) => {
-        const tags = [`<span class="badge ${c.source === "test" ? "info" : "plain"}">${esc(SOURCE_LABEL[c.source])}</span>`, c.runId ? `<span class="badge plain">${esc(c.runId)}</span>` : "", c.label ? `<span class="badge plain">${esc(c.label)}</span>` : "", c.language ? `<span class="badge plain">${esc(c.language)}</span>` : ""].join("");
-        const v = testCols && c.expectedProduct ? firstVerdicts(c, runTurns(db.chatTurns(c.chatId).map((turn) => ({ chat: c, turn })))) : {};
-        return `<tr><td class="nowrap">${esc(d.fmtIST(c.startedAt))}</td><td>${esc(name(c.seller))}</td><td><div class="badges">${tags}</div>${c.scenarioId ? `<span class="muted small">${esc(c.scenarioId)}</span>` : ""}</td><td>${esc(c.buyerName ?? "")}${c.buyerMobile ? `<br><span class="muted small">${esc(c.buyerMobile)}</span>` : ""}</td><td class="tnum">${c.turns}</td><td>${esc(c.product ?? "")}${c.expectedProduct ? `<br><span class="muted small">expected: ${esc(c.expectedProduct)}</span>` : ""}</td>${testCols ? `<td class="nowrap">${c.expectedProduct ? `W ${mark(v.wordRules)} J ${mark(v.jev)} H ${mark(v.haiku)}` : ""}</td>` : ""}<td>${c.summaryShown ? '<span class="badge ok">Summary</span>' : ""}</td><td class="tnum">${usd(c.costUsd)}</td><td><a class="btn small" href="/admin/chats/${encodeURIComponent(c.chatId)}">Open</a></td></tr>`;
-      })
+    const tagChip = (c: ChatRow) => `<span class="tag ${c.source === "test" ? "" : "info"}">${esc(SOURCE_LABEL[c.source])}</span>`;
+    const extraChips = (c: ChatRow) => [c.runId ? `<span class="tag">${esc(c.runId)}</span>` : "", c.label ? `<span class="tag">${esc(c.label)}</span>` : "", c.language ? `<span class="tag">${esc(c.language)}</span>` : ""].join("");
+    const picks = (v: ReturnType<typeof firstVerdicts>) => `<span class="picks-mini">W${mark(v.wordRules) || '<span class="vmark none">–</span>'} J${mark(v.jev) || '<span class="vmark none">–</span>'} H${mark(v.haiku) || '<span class="vmark none">–</span>'}</span>`;
+    const view = rows.map((c) => {
+      const v = testCols && c.expectedProduct ? firstVerdicts(c, runTurns(db.chatTurns(c.chatId).map((turn) => ({ chat: c, turn })))) : {};
+      const href = `/admin/chats/${encodeURIComponent(c.chatId)}`;
+      const title = c.scenarioId ? `<a class="mono-link" href="${href}">${esc(c.scenarioId)}</a>` : `<a class="strong-link" href="${href}">${c.source === "test" ? "Test chat" : c.source === "voice" ? "Voice call" : "Live buyer chat"}</a>`;
+      return { c, v, href, title, t: dayTime(c.startedAt) };
+    });
+    const body = view
+      .map(
+        ({ c, v, href, title, t }) =>
+          `<tr data-href="${href}"><td title="${esc(d.fmtIST(c.startedAt))}"><div class="strong">${esc(t.day)}</div><div class="lbl">${esc(t.time)}</div></td><td>${title}<div class="tags">${tagChip(c)}${extraChips(c)}</div>${f.seller ? "" : `<div class="lbl">${esc(name(c.seller))}</div>`}</td><td>${c.buyerName ? `<div>${esc(c.buyerName)}</div>` : ""}<div class="lbl tnum">${esc(maskMobile(c.buyerMobile))}</div></td><td class="tnum r">${c.turns}</td><td>${c.product ? `<div>${esc(c.product)}</div>` : `<span class="lbl">${c.expectedProduct ? "No product picked" : "No product yet"}</span>`}${c.expectedProduct ? `<div class="lbl">Expected: ${esc(c.expectedProduct)}</div>` : ""}</td>${testCols ? `<td class="nowrap">${c.expectedProduct ? picks(v) : '<span class="lbl">—</span>'}</td>` : ""}<td>${c.summaryShown ? '<span class="tag ok">Sent</span>' : '<span class="lbl">—</span>'}</td><td class="tnum r">${usd(c.costUsd)}</td></tr>`,
+      )
+      .join("");
+    const cards = view
+      .map(
+        ({ c, v, href, title, t }) =>
+          `<li class="lead-card chat-card"><div class="lead-card-top"><div>${title}${f.seller ? "" : `<div class="lbl">${esc(name(c.seller))}</div>`}</div><div class="lbl r">${esc(t.day)}<br>${esc(t.time)}</div></div><div class="tags">${tagChip(c)}${extraChips(c)}</div><div class="small"><span class="lbl">Picked</span> ${esc(c.product ?? "—")}</div>${c.expectedProduct ? `<div class="small"><span class="lbl">Expected</span> ${esc(c.expectedProduct)}</div>` : ""}<div class="chat-card-foot"><span>${c.buyerName ? `<b>${esc(c.buyerName)}</b> ` : ""}${esc(maskMobile(c.buyerMobile))}</span><span>${c.turns} ${c.turns === 1 ? "turn" : "turns"}</span>${c.expectedProduct ? picks(v) : ""}${c.summaryShown ? '<span class="tag ok">Summary sent</span>' : ""}<b class="tnum push">${usd(c.costUsd)}</b></div><a class="sr-only" href="${href}">Open chat</a></li>`,
+      )
       .join("");
     const pages = Math.max(1, Math.ceil(total / PER_PAGE));
     const pager =
@@ -219,15 +248,17 @@ document.getElementById("import-run").addEventListener("submit", async function 
       d.shell(
         "Chats",
         `<div class="page-head"><div><h1>Chats</h1><p class="muted">${int(total)} ${total === 1 ? "chat" : "chats"}${f.seller ? ` for ${esc(name(f.seller))}` : ""}${f.source ? ` · ${esc(SOURCE_LABEL[f.source])}${f.source === "test" ? "s" : ""}` : ""}, latest first. Each chat shows its turns with every model call and product pick.</p></div></div>
-<form method="get" class="toolbar filters-bar">${f.source ? `<input type="hidden" name="tag" value="${esc(f.source)}">` : ""}<select name="seller" aria-label="Seller" onchange="this.form.submit()">${sellerOptions}</select>${runSelect}<input type="search" name="q" value="${esc(f.q ?? "")}" placeholder="Scenario, buyer, product or run" aria-label="Search chats"><button class="btn" type="submit">Search</button></form>
-<div class="chips">${chips}</div>
+<form method="get" class="toolbar filters-bar"><nav class="segs" aria-label="Source">${chips}</nav>${f.source ? `<input type="hidden" name="tag" value="${esc(f.source)}">` : ""}<select name="seller" aria-label="Seller" onchange="this.form.submit()">${sellerOptions}</select>${runSelect}<label class="search">${SEARCH_ICON}<input type="search" name="q" value="${esc(f.q ?? "")}" placeholder="Scenario, buyer, product or run" aria-label="Search chats"></label></form>
 ${importCard}
 ${summary}
-<div class="table-wrap">${
+${
           body
-            ? `<table><thead><tr><th>Started</th><th>Seller</th><th>Tags</th><th>Buyer</th><th>Turns</th><th>Product</th>${testCols ? '<th title="First product: word rules, Jev, Haiku">First pick W · J · H</th>' : ""}<th>Summary</th><th>Cost</th><th></th></tr></thead><tbody>${body}</tbody></table>`
-            : '<div class="empty">No chats yet. Every conversation is logged here from now on.</div>'
-        }</div>
+            ? `<div class="table-wrap chat-table"><table><thead><tr><th scope="col">Started</th><th scope="col">Scenario</th><th scope="col">Buyer</th><th scope="col" class="r">Turns</th><th scope="col">Product picked</th>${testCols ? '<th scope="col" title="First product: word rules, Jev, Haiku">First pick W · J · H</th>' : ""}<th scope="col">Summary</th><th scope="col" class="r">Cost</th></tr></thead><tbody>${body}</tbody></table></div>
+<ul class="lead-cards chat-cards" aria-label="Chats">${cards}</ul>
+<script>document.querySelectorAll("[data-href]").forEach(function (r) { r.addEventListener("click", function (e) { if (e.target.closest("a")) return; location.href = r.getAttribute("data-href"); }); });
+document.querySelectorAll(".chat-card").forEach(function (c) { c.addEventListener("click", function (e) { if (e.target.closest("a")) return; location.href = c.querySelector("a[href]").getAttribute("href"); }); });</script>`
+            : '<div class="card empty">No chats yet. Every conversation is logged here from now on.</div>'
+        }
 ${pager}`,
         "chats",
       ),
@@ -263,7 +294,7 @@ ${pager}`,
     }
     const turns = db.chatTurns(chat.chatId);
     const rt = runTurns(turns.map((turn) => ({ chat, turn })));
-    const tags = [`<span class="badge ${chat.source === "test" ? "info" : "plain"}">${esc(SOURCE_LABEL[chat.source])}</span>`, chat.runId ? `<a class="badge plain" href="/admin/chats?run=${encodeURIComponent(chat.runId)}">${esc(chat.runId)}</a>` : "", chat.label ? `<span class="badge plain">${esc(chat.label)}</span>` : "", chat.language ? `<span class="badge plain">${esc(chat.language)}</span>` : ""].join("");
+    const tags = [`<span class="tag ${chat.source === "test" ? "" : "info"}">${esc(SOURCE_LABEL[chat.source])}</span>`, chat.runId ? `<a class="tag" href="/admin/chats?run=${encodeURIComponent(chat.runId)}">${esc(chat.runId)}</a>` : "", chat.label ? `<span class="tag">${esc(chat.label)}</span>` : "", chat.language ? `<span class="tag">${esc(chat.language)}</span>` : ""].join("");
     const tiles = [
       [int(chat.turns), "buyer messages"],
       [`${int(chat.inputTokens)} / ${int(chat.outputTokens)}`, "tokens in / out (replies)"],
@@ -290,7 +321,7 @@ ${pager}`,
       d.shell(
         "Chat",
         `<nav class="crumb" aria-label="Breadcrumb"><a href="/admin/chats">Chats</a> › <a href="/admin/chats?seller=${encodeURIComponent(chat.seller)}">${esc(name(chat.seller))}</a> › <span>Chat</span></nav>
-<div class="page-head"><div><h1>${esc(chat.buyerName || "Chat")}${chat.buyerMobile ? ` <span class="muted small">${esc(chat.buyerMobile)}</span>` : ""}</h1><div class="badges">${tags}</div><p class="muted small">${esc(name(chat.seller))} · started ${esc(d.fmtIST(chat.startedAt))}${chat.scenarioId ? ` · scenario <code>${esc(chat.scenarioId)}</code>` : ""}${chat.expectedProduct ? ` · expected product <b>${esc(chat.expectedProduct)}</b>` : ""}</p></div><div class="btn-row">${d.sessionLink(`${chat.seller}:${chat.chatId}`)}<a class="btn small" href="/admin/transcript/${encodeURIComponent(chat.sessionId)}?chat=${encodeURIComponent(chat.chatId)}">Plain transcript</a></div></div>
+<div class="page-head"><div><h1>${esc(chat.buyerName || "Chat")}${chat.buyerMobile ? ` <span class="muted small">${esc(chat.buyerMobile)}</span>` : ""}</h1><div class="tags">${tags}</div><p class="muted small">${esc(name(chat.seller))} · started ${esc(d.fmtIST(chat.startedAt))}${chat.scenarioId ? ` · scenario <code>${esc(chat.scenarioId)}</code>` : ""}${chat.expectedProduct ? ` · expected product <b>${esc(chat.expectedProduct)}</b>` : ""}</p></div><div class="btn-row">${d.sessionLink(`${chat.seller}:${chat.chatId}`)}<a class="btn small" href="/admin/transcript/${encodeURIComponent(chat.sessionId)}?chat=${encodeURIComponent(chat.chatId)}">Plain transcript</a></div></div>
 <div class="tiles">${tiles}</div>
 <div class="chat chat-log">${lines || '<div class="panel empty">No turns.</div>'}</div>`,
         "chats",
