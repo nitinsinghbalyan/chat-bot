@@ -8,12 +8,14 @@
  * It sits on the seller's own website address, behind the admin password (it shows real buyers):
  *   /s/<slug>/lead-manager                 inbox and actionable leads
  *   /s/<slug>/lead-manager/leads/<id>      one lead after the chat or call
+ *   /s/<slug>/lead-manager/calls/<chatId>  one call to the bot, with its transcript (every call is listed,
+ *                                          also one that ended before the agent saved a lead)
  *   /s/<slug>/lead-manager/settings        the agent's settings (listed price on calls is live)
  *   /s/<slug>/lead-manager/preview/<live|buylead|chat>   sample-data screens
  * The older /admin/sellers/<slug>/lead-manager… addresses redirect here.
  */
 import type { Express, NextFunction, Request, Response } from "express";
-import type { ChatDb, StoredLead } from "./db.js";
+import type { ChatDb, ChatRow, ChatTurnRow, StoredLead } from "./db.js";
 import type { SellerContext, SellerRegistry } from "./sellers.js";
 import { esc } from "./site/html.js";
 import { voiceAgentSetting, voicePriceSetting } from "./voice.js";
@@ -123,7 +125,37 @@ export function mountLeadManager(app: Express, d: LeadManagerDeps) {
   const root = (s: SellerContext) => leadManagerPath(s.config.slug);
   const site = (s: SellerContext) => `/s/${encodeURIComponent(s.config.slug)}/`;
 
-  const leadsOf = (s: SellerContext) => db.listLeads(500, s.config.slug).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  /** Every chat of this seller with a call in it (calls can start inside a typed chat), newest first. */
+  const callsOf = (s: SellerContext) => db.listChats({ seller: s.config.slug, called: true }, { limit: 300 }).rows;
+  /** This seller's leads, newest first; a lead whose chat had a call counts as a call. */
+  function leadsOf(s: SellerContext, calls = callsOf(s)): StoredLead[] {
+    const called = new Set(calls.map((c) => c.chatId));
+    return db
+      .listLeads(500, s.config.slug)
+      .map((l) => (l.chatId && called.has(l.chatId) && l.channel !== "voice" ? { ...l, channel: "voice" } : l))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+  /** Calls with no lead saved yet (the buyer hung up before giving a number, say). */
+  const callsWithoutLead = (calls: ChatRow[], leads: StoredLead[]) => {
+    const withLead = new Set(leads.map((l) => l.chatId).filter(Boolean));
+    return calls.filter((c) => !withLead.has(c.chatId));
+  };
+  /** The spoken turns of a chat, and how long the call ran (first to last spoken turn). */
+  function callTurns(chatId: string): { turns: ChatTurnRow[]; typed: number; at: string; minutes: string } {
+    const all = db.chatTurns(chatId);
+    const turns = all.filter((t) => t.voice);
+    const first = turns[0]?.at ?? all[0]?.at ?? "";
+    const last = turns[turns.length - 1]?.at ?? first;
+    const secs = Math.max(0, Math.round((new Date(last).getTime() - new Date(first).getTime()) / 1000));
+    const minutes = secs < 10 ? "" : secs < 60 ? `${secs} s` : `${Math.floor(secs / 60)} min ${String(secs % 60).padStart(2, "0")} s`;
+    return { turns, typed: all.length - turns.length, at: first, minutes };
+  }
+  /** The call's words as chat bubbles. */
+  const transcript = (turns: ChatTurnRow[]) =>
+    turns.length
+      ? `<div class="lm-thread">${turns.map((t) => `${t.buyer.trim() ? bubble("buyer", t.buyer, when(t.at)) : ""}${t.reply.trim() ? bubble("ai", t.reply) : ""}`).join("")}</div>`
+      : `<p class="lm-empty">No spoken turns were logged for this call.</p>`;
+  const callName = (c: ChatRow) => c.buyerName || "Website caller";
 
   type Screen = "home" | "lead" | "settings" | "live" | "buylead" | "chat" | "missing";
 
@@ -172,7 +204,7 @@ export function mountLeadManager(app: Express, d: LeadManagerDeps) {
   }
 
   /** The conversation list: this seller's leads (newest first), filter pills, then the sample screens. */
-  function convList(s: SellerContext, leads: StoredLead[], view: string, current?: number | Screen): string {
+  function convList(s: SellerContext, leads: StoredLead[], view: string, current?: number | string, calls: ChatRow[] = callsOf(s)): string {
     const r = root(s);
     const views: Array<[string, string, (l: StoredLead) => boolean]> = [
       ["all", "All", () => true],
@@ -182,7 +214,15 @@ export function mountLeadManager(app: Express, d: LeadManagerDeps) {
       ["flagged", "Flagged", (l) => !!l.flag],
     ];
     const v = views.find((x) => x[0] === view) ?? views[0];
-    const rows = leads.filter(v[2]).slice(0, 60);
+    const loose = callsWithoutLead(calls, leads);
+    const showLoose = v[0] === "all" || v[0] === "calls";
+    type Row = { at: string; html: () => string };
+    const rows: Row[] = [
+      ...leads.filter(v[2]).map((l) => ({ at: l.createdAt, html: () => item(l) })),
+      ...(showLoose ? loose.map((c) => ({ at: c.lastAt, html: () => callItem(c) })) : []),
+    ]
+      .sort((a, b) => b.at.localeCompare(a.at))
+      .slice(0, 80);
     const item = (l: StoredLead) => {
       const here = l.id === current;
       const search = [l.name, l.product, l.city, l.mobile, l.firm].filter(Boolean).join(" ").toLowerCase();
@@ -192,6 +232,17 @@ export function mountLeadManager(app: Express, d: LeadManagerDeps) {
   <span class="lbl lm-item-meta">${esc(l.city || "City not given")}${l.flag ? chip(esc(FLAGS[l.flag] ?? l.flag), "err") : l.callback ? chip("Follow up", "warn") : l.mobileVerified !== false && l.mobile ? chip("Verified", "ok") : ""}</span>
   ${l.product ? `<span class="lm-chip lm-prod">${esc(l.product)}</span>` : ""}
   <span class="lm-item-act">${chip(`${I.aiSm}AI`, "ai")}<span>${esc(activity(l))}</span></span></span>
+</a>`;
+    };
+    const callItem = (c: ChatRow) => {
+      const here = c.chatId === current;
+      const search = [c.buyerName, c.product, c.buyerMobile, "call"].filter(Boolean).join(" ").toLowerCase();
+      return `<a class="lm-item${here ? " on" : ""}" data-lm-item="${esc(search)}" href="${r}/calls/${encodeURIComponent(c.chatId)}"${here ? ' aria-current="page"' : ""}>
+  <span class="lm-av" aria-hidden="true">${c.buyerName ? initial(c.buyerName) : I.phone}</span>
+  <span class="lm-item-body"><span class="lm-item-top"><b>${esc(callName(c))}</b><span class="lbl">${esc(when(c.lastAt))}</span></span>
+  <span class="lbl lm-item-meta">${esc(c.buyerMobile ? `+91 ${c.buyerMobile}` : "Number not saved")}${chip("No lead yet", "warn")}</span>
+  ${c.product ? `<span class="lm-chip lm-prod">${esc(c.product)}</span>` : ""}
+  <span class="lm-item-act">${chip(`${I.aiSm}AI`, "ai")}<span>AI answered a call on your website · ${c.turns} turn${c.turns === 1 ? "" : "s"}</span></span></span>
 </a>`;
     };
     const sample = (screen: Screen, href: string, who: string, where: string, prod: string, act: string) =>
@@ -204,14 +255,14 @@ export function mountLeadManager(app: Express, d: LeadManagerDeps) {
 </a>`;
     return `<section class="lm-list" aria-label="Conversations">
   <div class="lm-list-head">
-    <h2>Conversations <span class="lbl">${leads.length}</span></h2>
+    <h2>Conversations <span class="lbl">${leads.length + loose.length}</span></h2>
     <label class="lm-list-srch"><span class="sr-only">Search conversations</span>${I.search}<input type="search" data-lm-search placeholder="Name, product or mobile"></label>
     <nav class="lm-pills" aria-label="Filter conversations">${views
-      .map(([k, label, fn]) => `<a class="lm-pill${k === "captured" ? " ai" : ""}" href="${r}${k === "all" ? "" : `?view=${k}`}"${k === v[0] ? ' aria-current="page"' : ""}>${k === "captured" ? I.aiSm : ""}${label} <b>${leads.filter(fn).length}</b></a>`)
+      .map(([k, label, fn]) => `<a class="lm-pill${k === "captured" ? " ai" : ""}" href="${r}${k === "all" ? "" : `?view=${k}`}"${k === v[0] ? ' aria-current="page"' : ""}>${k === "captured" ? I.aiSm : ""}${label} <b>${leads.filter(fn).length + (k === "all" || k === "calls" ? loose.length : 0)}</b></a>`)
       .join("")}</nav>
     <div class="lbl">Activity date · newest first</div>
   </div>
-  ${rows.map(item).join("") || `<p class="lm-empty">No leads here yet.</p>`}
+  ${rows.map((x) => x.html()).join("") || `<p class="lm-empty">No leads here yet.</p>`}
   <p class="lm-empty" data-lm-none hidden>No conversation matches.</p>
   <div class="lm-group">Sample journeys <span class="lbl">· not live yet</span></div>
   ${sample("live", `${r}/preview/live`, "+91 98XXX XXXXX", "Vadodara · PNS call", "Acid Proof Bricks", "AI picked up your PNS call · live")}
@@ -236,6 +287,30 @@ export function mountLeadManager(app: Express, d: LeadManagerDeps) {
     return s ?? null;
   }
 
+  /** Home: every call in the period, with or without a lead, newest first. */
+  function recentCalls(s: SellerContext, calls: ChatRow[], leads: StoredLead[], since: number, days: number): string {
+    const r = root(s);
+    const inPeriod = calls.filter((c) => new Date(c.lastAt).getTime() >= since);
+    const byChat = new Map(leads.filter((l) => l.chatId).map((l) => [l.chatId as string, l]));
+    const withLead = inPeriod.filter((c) => byChat.has(c.chatId)).length;
+    const row = (c: ChatRow) => {
+      const l = byChat.get(c.chatId);
+      return `<a class="lm-call" href="${l ? `${r}/leads/${l.id}` : `${r}/calls/${encodeURIComponent(c.chatId)}`}">
+  <span class="lm-av" aria-hidden="true">${I.phone}</span>
+  <span class="lm-call-text"><b>${esc(l?.name || callName(c))}</b><span class="lbl">${esc([c.product, when(c.lastAt), `${c.turns} turn${c.turns === 1 ? "" : "s"}`].filter(Boolean).join(" · "))}</span></span>
+  ${l ? chip("Lead saved", "ok") : chip("No lead yet", "warn")}${I.right}
+</a>`;
+    };
+    return `<section class="lm-box" aria-label="Calls">
+  <div class="lm-box-head"><div><h2>Calls to your AI agent</h2><div class="lbl">${inPeriod.length ? `${inPeriod.length} call${inPeriod.length === 1 ? "" : "s"} in the last ${days} days · ${withLead} with a lead` : `No calls in the last ${days} days`}. Every call is kept here with its transcript.</div></div></div>
+  ${inPeriod
+    .slice(0, 6)
+    .map(row)
+    .join("")}
+  ${inPeriod.length > 6 ? `<a class="lm-box-foot" href="${r}?view=calls">All calls</a>` : ""}
+</section>`;
+  }
+
   // ---- Home: actionable leads ----
   app.get("/s/:seller/lead-manager", d.requireAdmin, (req, res) => {
     const s = sellerOr404(req, res);
@@ -244,7 +319,8 @@ export function mountLeadManager(app: Express, d: LeadManagerDeps) {
     const view = String(req.query.view ?? "all");
     const days = req.query.days === "30" ? 30 : 7;
     const show = String(req.query.show ?? "all");
-    const leads = leadsOf(s);
+    const calls = callsOf(s);
+    const leads = leadsOf(s, calls);
     const since = Date.now() - days * 864e5;
     const recent = leads.filter((l) => new Date(l.createdAt).getTime() >= since && !l.flag);
     const groups: Array<[string, string, (l: StoredLead) => boolean]> = [
@@ -261,7 +337,7 @@ export function mountLeadManager(app: Express, d: LeadManagerDeps) {
     const cards = recent.filter(g[2]).slice(0, 12);
 
     // A call is "live" while its chat had a turn in the last two minutes.
-    const live = db.listChats({ seller: s.config.slug, source: "voice" }, { limit: 1 }).rows[0];
+    const live = calls[0];
     const liveNow = live && Date.now() - new Date(live.lastAt).getTime() < 120_000;
     const voiceOn = !!db.getSetting(voiceAgentSetting(s.config.slug)) && d.voiceReady();
 
@@ -291,24 +367,26 @@ export function mountLeadManager(app: Express, d: LeadManagerDeps) {
     ${cards.length ? cards.map(row).join("") : `<p class="lm-empty lm-box-row">No leads in the last ${days} days${g[0] !== "all" ? " for this filter" : ""}.</p>`}
     <a class="lm-box-foot" href="/admin/leads?seller=${encodeURIComponent(s.config.slug)}">View all leads</a>
   </section>
+  ${recentCalls(s, calls, leads, since, days)}
   <div class="lm-tiles">
     <a class="lm-tile ai" href="${r}/settings"><span class="lm-tile-ic">${SVG24(R.agent)}</span><span><b>AI Sales Agent · On</b><span class="lbl">Website chat${voiceOn ? " and calls" : ""} · PNS pickup and BuyLead call coming soon</span></span>${I.right}</a>
     <div class="lm-tile" aria-disabled="true"><span class="lm-tile-ic ok">${I.tour}</span><span><b>Guided product tour</b><span class="lbl">Coming soon</span></span></div>
     <div class="lm-tile" aria-disabled="true"><span class="lm-tile-ic">${I.chart}</span><span><b>Performance reports</b><span class="lbl">Coming soon</span></span></div>
   </div>
 </main>`;
-    res.send(page(s, { screen: "home", title: "Lead Manager", main, list: convList(s, leads, view) }));
+    res.send(page(s, { screen: "home", title: "Lead Manager", main, list: convList(s, leads, view, undefined, calls) }));
   });
 
   // ---- One lead after the chat or call ----
   app.get("/s/:seller/lead-manager/leads/:id", d.requireAdmin, (req, res) => {
     const s = sellerOr404(req, res);
     if (!s) return;
-    const leads = leadsOf(s);
+    const calls = callsOf(s);
+    const leads = leadsOf(s, calls);
     const view = String(req.query.view ?? "all");
     const l = leads.find((x) => x.id === Number(req.params.id));
     if (!l) {
-      res.status(404).send(page(s, { screen: "missing", title: "Lead not found", list: convList(s, leads, view), main: pane("Lead not found", chead(s, "", "<b>Lead not found</b>", []), `<p class="lm-empty">This lead isn't in ${esc(s.config.name)}'s leads. <a href="${root(s)}">Back to Lead Manager</a></p>`) }));
+      res.status(404).send(page(s, { screen: "missing", title: "Lead not found", list: convList(s, leads, view, undefined, calls), main: pane("Lead not found", chead(s, "", "<b>Lead not found</b>", []), `<p class="lm-empty">This lead isn't in ${esc(s.config.name)}'s leads. <a href="${root(s)}">Back to Lead Manager</a></p>`) }));
       return;
     }
     const chat = l.chatId && db.hasChat(l.chatId) ? db.chat(l.chatId) : null;
@@ -361,8 +439,58 @@ export function mountLeadManager(app: Express, d: LeadManagerDeps) {
   <div class="lm-decide"><h3>Needs your decision</h3><dl>${decisions.join("")}</dl></div>
   ${l.notes?.length ? `<div class="lm-unanswered"><h3>Couldn't answer</h3><ul>${l.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul><a class="lm-link" href="/admin/sellers/${encodeURIComponent(s.config.slug)}#unanswered">Teach the agent${I.right}</a></div>` : ""}
 </section>
+${callCard(l.chatId && calls.some((c) => c.chatId === l.chatId) ? l.chatId : null)}
 <p class="lbl lm-safe">${I.check} Answered only from your knowledge base · no discount or freight was promised.</p>`;
-    res.send(page(s, { screen: "lead", title: `${l.name || "Lead"} · Lead Manager`, list: convList(s, leads, view, l.id), main: pane("Lead", head, body) }));
+    res.send(page(s, { screen: "lead", title: `${l.name || "Lead"} · Lead Manager`, list: convList(s, leads, view, l.id, calls), main: pane("Lead", head, body) }));
+  });
+
+  /** The call transcript card (lead detail and call screens). */
+  function callCard(chatId: string | null): string {
+    if (!chatId) return "";
+    const c = callTurns(chatId);
+    return `<section class="lm-card">
+  <div class="lm-card-head"><h2><span class="lm-ai-ic">${I.phone}</span>Call transcript</h2><span class="lbl">${esc([c.at ? d.fmtIST(c.at) : "", c.minutes, `${c.turns.length} spoken turn${c.turns.length === 1 ? "" : "s"}`].filter(Boolean).join(" · "))}</span></div>
+  ${transcript(c.turns)}
+  ${c.typed ? `<p class="lbl">${c.typed} typed message${c.typed === 1 ? "" : "s"} in the same chat: <a href="/admin/chats/${encodeURIComponent(chatId)}">open the whole chat</a>.</p>` : ""}
+</section>`;
+  }
+
+  // ---- One call (also one that ended before a lead was saved) ----
+  app.get("/s/:seller/lead-manager/calls/:chatId", d.requireAdmin, (req, res) => {
+    const s = sellerOr404(req, res);
+    if (!s) return;
+    const calls = callsOf(s);
+    const leads = leadsOf(s, calls);
+    const chatId = String(req.params.chatId);
+    const c = calls.find((x) => x.chatId === chatId);
+    const lead = leads.find((l) => l.chatId === chatId);
+    if (lead) return void res.redirect(302, `${root(s)}/leads/${lead.id}`);
+    if (!c) {
+      res.status(404).send(page(s, { screen: "missing", title: "Call not found", list: convList(s, leads, "calls", undefined, calls), main: pane("Call not found", chead(s, "", "<b>Call not found</b>", []), `<p class="lm-empty">This call isn't in ${esc(s.config.name)}'s calls. <a href="${root(s)}">Back to Lead Manager</a></p>`) }));
+      return;
+    }
+    const head = chead(
+      s,
+      `<span class="lm-av lg ai" aria-hidden="true">${c.buyerName ? initial(c.buyerName) : I.phone}</span>`,
+      `<b>${esc(callName(c))}</b>${chip("Call", "ai")}${chip("No lead yet", "warn")}`,
+      [esc(c.buyerMobile ? `Mobile +91 ${c.buyerMobile}` : "Number not saved on the call"), `Call at ${esc(d.fmtIST(c.startedAt))} · handled by ${chip(`${I.aiSm}AI`, "ai")} Sales Agent`],
+      `<a class="btn dark" href="/admin/chats/${encodeURIComponent(c.chatId)}">${I.chat} Open in Chats</a>`,
+    );
+    const body = `<section class="lm-card">
+  <div class="lm-card-head"><h2><span class="lm-ai-ic">${I.ai}</span>What the call captured</h2></div>
+  <dl>${[
+    ["Buyer", c.buyerName ?? ""],
+    ["Mobile", c.buyerMobile ? `+91 ${c.buyerMobile} (masked)` : "Not given"],
+    ["Product", c.product ?? ""],
+    ["Turns", String(c.turns)],
+  ]
+    .filter(([, v]) => v)
+    .map(([k, v]) => `<div class="lm-kv"><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`)
+    .join("")}</dl>
+  <div class="lm-decide"><h3>No lead yet</h3><p class="lm-note">The call ended before the agent saved the buyer's number, so no lead was sent. The call is kept here so you can read what the buyer asked.</p></div>
+</section>
+${callCard(c.chatId)}`;
+    res.send(page(s, { screen: "lead", title: `${callName(c)} · call`, list: convList(s, leads, "all", c.chatId, calls), main: pane("Call", head, body) }));
   });
 
   // ---- Agent settings ----

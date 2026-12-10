@@ -366,6 +366,7 @@ export function createApp(deps: AppDeps) {
         seller: slug,
         sessionId: session.id,
         source: t.voice ? "voice" : t.api ? (t.test ? "test" : "api") : onPlatform ? "website" : "embedded",
+        voice: !!t.voice,
         meta: t.api,
         buyerName: lead.name ?? null,
         buyerMobile: lead.mobile && lead.stage !== "otp_sent" ? maskMobile(lead.mobile) : null,
