@@ -115,6 +115,8 @@ export interface ChatTurnInput {
   inputTokens?: number;
   outputTokens?: number;
   fallback?: boolean;
+  /** Spoken on a call (the voice channel), not typed. */
+  voice?: boolean;
 }
 
 export interface ChatRow {
@@ -138,6 +140,8 @@ export interface ChatRow {
   leadStage: string | null;
   product: string | null;
   summaryShown: boolean;
+  /** At least one turn was spoken on a call. */
+  called: boolean;
 }
 
 export interface ChatTurnRow {
@@ -153,6 +157,8 @@ export interface ChatTurnRow {
   product: Record<string, any>;
   costUsd: number;
   fallback: boolean;
+  /** Spoken on a call. */
+  voice: boolean;
 }
 
 export interface ChatFilter {
@@ -161,6 +167,8 @@ export interface ChatFilter {
   runId?: string;
   /** Matches the scenario id, buyer name, product or run id. */
   q?: string;
+  /** Only chats with at least one call turn. */
+  called?: boolean;
 }
 
 export interface TranscriptLine {
@@ -360,6 +368,16 @@ export class ChatDb {
     if (!(this.db.prepare("PRAGMA table_info(bot_keys)").all() as Array<{ name: string }>).some((c) => c.name === "kind")) {
       this.db.exec("ALTER TABLE bot_keys ADD COLUMN kind TEXT NOT NULL DEFAULT 'test'");
     }
+    // Which turns were spoken on a call (Dec 2026): a call can start inside a typed chat, so the chat's
+    // source (set by its first message) can't tell. Chats logged as voice were calls throughout.
+    if (!(this.db.prepare("PRAGMA table_info(chat_turns)").all() as Array<{ name: string }>).some((c) => c.name === "voice")) {
+      this.db.exec("ALTER TABLE chat_turns ADD COLUMN voice INTEGER NOT NULL DEFAULT 0");
+      this.db.exec("UPDATE chat_turns SET voice = 1 WHERE chat_id IN (SELECT chat_id FROM chats WHERE source = 'voice')");
+    }
+    if (!(this.db.prepare("PRAGMA table_info(chats)").all() as Array<{ name: string }>).some((c) => c.name === "called")) {
+      this.db.exec("ALTER TABLE chats ADD COLUMN called INTEGER NOT NULL DEFAULT 0");
+      this.db.exec("UPDATE chats SET called = 1 WHERE source = 'voice'");
+    }
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS leads_seller ON leads(seller, id);
       CREATE INDEX IF NOT EXISTS guardrail_events_seller ON guardrail_events(seller, id);
@@ -442,9 +460,9 @@ export class ChatDb {
     return this.db.transaction(() => {
       this.db
         .prepare(
-          `INSERT INTO chats (chat_id, seller, session_id, source, run_id, scenario_id, label, language, expected_product, buyer_name, buyer_mobile, started_at, last_at, turns, cost_usd, input_tokens, output_tokens, lead_stage, product, summary_shown)
-           VALUES (@chatId, @seller, @sessionId, @source, @runId, @scenarioId, @label, @language, @expectedProduct, @buyerName, @buyerMobile, @at, @at, 1, @cost, @inTok, @outTok, @leadStage, @product, @summary)
-           ON CONFLICT(chat_id) DO UPDATE SET last_at = excluded.last_at, turns = turns + 1, cost_usd = cost_usd + excluded.cost_usd,
+          `INSERT INTO chats (chat_id, seller, session_id, source, run_id, scenario_id, label, language, expected_product, buyer_name, buyer_mobile, started_at, last_at, turns, cost_usd, input_tokens, output_tokens, lead_stage, product, summary_shown, called)
+           VALUES (@chatId, @seller, @sessionId, @source, @runId, @scenarioId, @label, @language, @expectedProduct, @buyerName, @buyerMobile, @at, @at, 1, @cost, @inTok, @outTok, @leadStage, @product, @summary, @called)
+           ON CONFLICT(chat_id) DO UPDATE SET last_at = excluded.last_at, turns = turns + 1, cost_usd = cost_usd + excluded.cost_usd, called = MAX(called, excluded.called),
              input_tokens = input_tokens + excluded.input_tokens, output_tokens = output_tokens + excluded.output_tokens,
              lead_stage = excluded.lead_stage, product = COALESCE(excluded.product, product), summary_shown = MAX(summary_shown, excluded.summary_shown),
              buyer_name = COALESCE(excluded.buyer_name, buyer_name), buyer_mobile = COALESCE(excluded.buyer_mobile, buyer_mobile),
@@ -470,10 +488,11 @@ export class ChatDb {
           leadStage: t.leadStage ?? null,
           product: t.product ?? null,
           summary: t.summary ? 1 : 0,
+          called: t.voice || t.source === "voice" ? 1 : 0,
         });
       const turn = (this.db.prepare("SELECT turns FROM chats WHERE chat_id = ?").get(t.chatId) as { turns: number }).turns;
       this.db
-        .prepare("INSERT INTO chat_turns (chat_id, turn, at, trace_id, buyer, reply, chips, cards, summary, calls, product, cost_usd, fallback) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .prepare("INSERT INTO chat_turns (chat_id, turn, at, trace_id, buyer, reply, chips, cards, summary, calls, product, cost_usd, fallback, voice) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .run(
           t.chatId,
           turn,
@@ -488,6 +507,7 @@ export class ChatDb {
           JSON.stringify(t.picks ?? {}),
           t.costUsd ?? 0,
           t.fallback ? 1 : 0,
+          t.voice || t.source === "voice" ? 1 : 0,
         );
       return turn;
     })();
@@ -497,8 +517,11 @@ export class ChatDb {
     const parts: string[] = [];
     const args: unknown[] = [];
     if (f.seller) parts.push("seller = ?"), args.push(f.seller);
-    if (f.source) parts.push("source = ?"), args.push(f.source);
+    // "voice" means a call anywhere in the chat: a call can start inside a typed chat.
+    if (f.source === "voice") parts.push("(called = 1 OR source = 'voice')");
+    else if (f.source) parts.push("source = ?"), args.push(f.source);
     if (f.runId) parts.push("run_id = ?"), args.push(f.runId);
+    if (f.called) parts.push("(called = 1 OR source = 'voice')");
     if (f.q?.trim()) {
       const like = `%${f.q.trim().replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
       parts.push("(scenario_id LIKE ? ESCAPE '\\' OR buyer_name LIKE ? ESCAPE '\\' OR product LIKE ? ESCAPE '\\' OR run_id LIKE ? ESCAPE '\\' OR expected_product LIKE ? ESCAPE '\\')");
@@ -529,6 +552,7 @@ export class ChatDb {
       leadStage: r.lead_stage,
       product: r.product,
       summaryShown: !!r.summary_shown,
+      called: !!r.called || r.source === "voice",
     };
   }
 
@@ -545,6 +569,7 @@ export class ChatDb {
     const rows = this.db.prepare(`SELECT source, COUNT(*) AS n FROM chats ${seller ? "WHERE seller = ?" : ""} GROUP BY source`).all(...(seller ? [seller] : [])) as Array<{ source: ChatSource; n: number }>;
     const out = { website: 0, embedded: 0, api: 0, voice: 0, test: 0 } as Record<ChatSource, number>;
     for (const r of rows) out[r.source] = r.n;
+    out.voice = (this.db.prepare(`SELECT COUNT(*) AS n FROM chats WHERE (called = 1 OR source = 'voice') ${seller ? "AND seller = ?" : ""}`).get(...(seller ? [seller] : [])) as { n: number }).n;
     return out;
   }
 
@@ -577,6 +602,7 @@ export class ChatDb {
       product: JSON.parse(r.product),
       costUsd: r.cost_usd,
       fallback: !!r.fallback,
+      voice: !!r.voice,
     }));
   }
 

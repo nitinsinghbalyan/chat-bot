@@ -307,6 +307,32 @@ describe("admin", () => {
     db.setSetting(`voice_price:${ALPHA}`, "");
     for (const screen of ["live", "buylead", "chat"]) expect(await (await get(`${root}/preview/${screen}`)).text()).toContain("sample data");
     expect((await get(`${root}/preview/other`)).status).toBe(302);
+    // Every call is in Lead Manager: one that ended before a lead was saved gets its own screen with the transcript.
+    const turn = (chatId: string, voice: boolean, buyer: string, reply: string, extra: Record<string, unknown> = {}) =>
+      db.recordTurn({ chatId, seller: ALPHA, sessionId: `alpha:${chatId}`, source: "website", voice, buyer, reply, ...extra });
+    turn("call-no-lead", true, "Press brake chahiye, 100 ton", "Ji, kitni bed length chahiye?", { product: "CNC Press Brake" });
+    turn("call-no-lead", true, "3 metre", "Theek hai. Aapka naam?");
+    const home2 = await (await get(root)).text();
+    expect(home2).toContain(`href="${root}/calls/call-no-lead"`);
+    expect(home2).toContain("Calls to your AI agent");
+    expect(home2).toContain("No lead yet");
+    const callPage = await (await get(`${root}/calls/call-no-lead`)).text();
+    expect(callPage).toContain("Call transcript");
+    expect(callPage).toContain("Press brake chahiye, 100 ton");
+    expect(callPage).toContain("2 spoken turns");
+    expect((await get(`/s/${BETA}/lead-manager/calls/call-no-lead`)).status).toBe(404);
+    // A typed chat that turned into a call: its lead counts as a call, and the call address opens the lead.
+    turn("typed-then-call", false, "Hi", "Hello! Which product?");
+    turn("typed-then-call", true, "Shearing machine", "Ji, kaunsi thickness?");
+    expect(db.chat("typed-then-call")?.called).toBe(true);
+    expect(db.chatTurns("typed-then-call").map((t) => t.voice)).toEqual([false, true]);
+    expect(db.listChats({ seller: ALPHA, source: "voice" }).rows.map((c) => c.chatId)).toContain("typed-then-call");
+    const chatLead = db.insertLead({ createdAt: new Date().toISOString(), seller: ALPHA, sessionId: "alpha:typed-then-call", chatId: "typed-then-call", mobile: "9876500022", name: "Meena", product: "Shearing Machine", requirements: "", quantity: "", city: "" });
+    expect((await get(`${root}/calls/typed-then-call`)).headers.get("location")).toBe(`${root}/leads/${chatLead}`);
+    const chatLeadPage = await (await get(`${root}/leads/${chatLead}`)).text();
+    expect(chatLeadPage).toContain("Call transcript");
+    expect(chatLeadPage).toContain("1 typed message in the same chat");
+    expect(await (await get(`${root}?view=calls`)).text()).toContain(`href="${root}/leads/${chatLead}?view=calls"`);
     // The seller website carries the switch, hidden until the page script sees the flag.
     const site = await (await fetch(`${base}/s/${ALPHA}/`)).text();
     expect(site).toContain(`<nav class="admin-switch" data-admin-switch hidden aria-label="Admin view">`);
