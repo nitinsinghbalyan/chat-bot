@@ -31,6 +31,25 @@ The call rules are in `prompts/voice.md` (sent with every turn of a call). They 
   - Never a discount, a competitor match, a rate lock, a GST rate, freight or a total. A discount said in a reply ("10% off", "discount de denge", "we'll match the price") is replaced by the price guardrail, on calls and in chat.
   - In the widget and the Bot API, the bot still never states a price.
 - **Buttons and cards:** read out, and shown beside the call.
+- **Seller switch:** the Voice calls card's **Listed price on calls** (Say it / Don't). With "Don't", the call gets no listed rates and says our team shares the price (setting `voice_price:<slug>`).
+
+## What the bot handles (chat and calls, Dec 10)
+
+From the concept note's smart capabilities, in `prompts/system.md` ("Handling the enquiry well") and the server:
+
+| Capability | How |
+|---|---|
+| Use / application | asked once if no spec question covered it; `application` on the lead, "Use" on the summary |
+| Quantity from an area | `estimate_quantity` tool: area (sq ft / sq m) and piece size → pieces rounded up, +5% wastage; said as approximate |
+| Related product | one suggestion from the seller's own sources, once; `related_product` if the buyer wants it ("Also interested in") |
+| Discount, freight, delivery date, samples, site visit, payment terms | "our team will discuss it"; noted in `buyer_asked` (the list adds up across saves); a promised discount is replaced by guardrail G1 |
+| Questions it can't answer | said plainly, noted in `notes`; the seller page lists them under **Questions the bot couldn't answer** to add to the FAQ |
+| Junk | job seekers, sales pitches and spam get one polite line; `flag` = job_seeker / spam / cannot_supply (a badge in Leads) |
+| Call-back time | after "All correct": slot buttons in IST (the next two of 11 AM / 4 PM at least an hour away, no Sundays, plus "Other time"); `callback` on the lead and the summary |
+| Returning buyer | after the OTP (chat) or `save_mobile` (call), the server finds this seller's last real lead from that mobile and the bot welcomes them back |
+| Notes for the team | `language` and a one- or two-sentence `call_summary` with the summary |
+
+Leads shows these under each lead's requirements (Use, Also, Asked for, Call back, Couldn't answer, Summary, a Call badge), and the CSV has a column for each.
 
 ## Set up a seller (first: Chemi Protect Engineers)
 

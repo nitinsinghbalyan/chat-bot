@@ -7,7 +7,7 @@ import { timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
-import type { BotKey, ChatDb, PromptVersion, SellerPersona } from "./db.js";
+import type { BotKey, ChatDb, PromptVersion, SellerPersona, StoredLead } from "./db.js";
 import { generateBotKey } from "./botKeys.js";
 import { diffLines } from "./diff.js";
 import { activeVersionId, COMMON_SCOPE, recordVersion, sellerScope } from "./promptVersions.js";
@@ -22,7 +22,7 @@ import { backupName, RESTORE_LIMIT_BYTES, stageRestore, writeBackup } from "./ba
 import { buildCommit, config, paths } from "./config.js";
 import { isJevMode, JEV_MODE_SETTING, type JevMode, type JevService } from "./jev.js";
 import { engineSetting, isReplyEngine, type ReplyEngine } from "./jevEngine.js";
-import { VOICE_MODEL_ID, VOICE_PROMPT_LINE, voiceAgentSetting, voiceGreeting } from "./voice.js";
+import { VOICE_MODEL_ID, VOICE_PROMPT_LINE, voiceAgentSetting, voiceGreeting, voicePriceSetting } from "./voice.js";
 import { langfuseSessionUrl, type ConnectionTest, type TracingStatus } from "./tracing.js";
 
 /** Maximum characters for each brand persona prompt. */
@@ -744,7 +744,10 @@ ${s.source === "admin" ? `<form method="post" action="/admin/sellers/${slug}/del
     if (q("kb")) return `<div class="flash ok">✓ The knowledge base was updated.</div>`;
     if (q("crawl")) return `<div class="flash ok">Re-crawl started. It takes a few minutes; refresh this page to see the result.</div>`;
     if (q("key") === "revoked") return `<div class="flash ok">✓ Key revoked.</div>`;
-    if (q("voice")) return `<div class="flash ok">✓ Voice ${q("voice") === "off" ? "turned off" : "agent saved"}.</div>`;
+    if (q("voice")) {
+      const what: Record<string, string> = { off: "calls turned off", saved: "agent saved", "price-on": "calls will say the listed rate, as indicative", "price-off": "calls won't say any price" };
+      return `<div class="flash ok">✓ Voice: ${what[q("voice")] ?? "saved"}.</div>`;
+    }
     if (q("engine")) return `<div class="flash ok">✓ Reply engine set to ${engineOf(s) === "jev" ? "Jev only" : "Haiku"}.</div>`;
     const kind = q("file");
     if (kind && isSellerFileKind(kind)) {
@@ -767,7 +770,7 @@ ${s.source === "admin" ? `<form method="post" action="/admin/sellers/${slug}/del
 ${sellerFlash(s, req.query)}
 ${summaryCard(s, st, persona)}
 <div class="cols">
-  <div class="cols-main">${kbCard(s)}${filesCard(s)}${mappingCard(s)}${catalogueCard(s, st)}</div>
+  <div class="cols-main">${kbCard(s)}${filesCard(s)}${mappingCard(s)}${catalogueCard(s, st)}${unansweredCard(s)}</div>
   <aside class="cols-aside">${engineCard(s)}${voiceCard(s, origin)}${keysCard(s, origin, st.keys)}${personaCard(s, persona)}${dangerCard(s)}</aside>
 </div>
 <p class="note">Bot slug <code>${slug}</code> · website <a href="/s/${slug}/" target="_blank" rel="noopener">/s/${slug}/</a></p>
@@ -1126,6 +1129,7 @@ ${DROPZONE_SCRIPT}
     const agent = db.getSetting(voiceAgentSetting(s.config.slug)) ?? "";
     const hasKey = !!config.ELEVENLABS_API_KEY;
     const on = !!agent && hasKey;
+    const sayPrice = db.getSetting(voicePriceSetting(s.config.slug)) !== "off";
     return `<section class="card card-aside" id="voice">
   <div class="card-head"><div><h2>Voice calls</h2></div>${badge(on ? "On" : agent ? "Needs the key" : "Off", on ? "ok" : agent ? "warn" : "")}</div>
   <p class="card-desc">A <b>Talk to us</b> button on the seller's pages starts a live voice call. ElevenLabs listens and speaks; this bot writes every reply, the same as the chat. Set up in docs/VOICE.md.</p>
@@ -1136,8 +1140,38 @@ ${DROPZONE_SCRIPT}
     <input id="voice-agent" type="text" name="agent" maxlength="80" value="${esc(agent)}" placeholder="agent_…" pattern="[A-Za-z0-9_-]*">
     <button class="btn small primary" type="submit">Save</button>
   </form>
+  <form class="voice-form" method="post" action="/admin/sellers/${slug}/voice-price">
+    <span class="overline">Listed price on calls</span>
+    <div class="kind-choice" role="radiogroup" aria-label="Listed price on calls">
+      <label class="check"><input type="radio" name="price" value="on"${sayPrice ? " checked" : ""}> Say it <span class="muted">· the listed rate, as indicative</span></label>
+      <label class="check"><input type="radio" name="price" value="off"${sayPrice ? "" : " checked"}> Don't <span class="muted">· our team shares every price</span></label>
+    </div>
+    <button class="btn small" type="submit">Save</button>
+  </form>
 </section>`;
   }
+
+  /** Questions the bot couldn't answer in this seller's enquiries: candidates for the FAQ. */
+  function unansweredCard(s: SellerContext): string {
+    const rows = db.unansweredQuestions(s.config.slug, 50);
+    const list = rows.length
+      ? `<ul class="plain-list">${rows
+          .map((r) => `<li>${esc(r.question)} <span class="muted small">· ${esc(fmtIST(r.at))}${r.chatId && db.hasChat(r.chatId) ? ` · <a href="/admin/chats/${encodeURIComponent(r.chatId)}">chat</a>` : ""}</span></li>`)
+          .join("")}</ul>`
+      : `<p class="muted small">None yet. When a buyer asks something the knowledge base doesn't answer, the bot notes it on the enquiry and it shows here.</p>`;
+    return `<section class="card" id="unanswered">
+  <div class="card-head"><div><h2>Questions the bot couldn't answer</h2><p class="card-desc">From this seller's enquiries (chats and calls), newest first. Add the useful ones to the <a href="/admin/prompts#faq">common FAQ</a> or the seller's product FAQs, so the bot answers them next time.</p></div>${badge(String(rows.length), rows.length ? "info" : "")}</div>
+  ${list}
+</section>`;
+  }
+
+  app.post("/admin/sellers/:seller/voice-price", requireAdmin, sameOriginPost, express.urlencoded({ extended: false, limit: "1kb" }), (req, res) => {
+    const s = sellers.get(String(req.params.seller));
+    if (!s) return notFound(res);
+    const off = String((req.body as Record<string, unknown>)?.price ?? "") === "off";
+    db.setSetting(voicePriceSetting(s.config.slug), off ? "off" : "");
+    res.redirect(303, `/admin/sellers/${encodeURIComponent(s.config.slug)}?voice=${off ? "price-off" : "price-on"}#voice`);
+  });
 
   app.post("/admin/sellers/:seller/voice", requireAdmin, sameOriginPost, express.urlencoded({ extended: false, limit: "1kb" }), (req, res) => {
     const s = sellers.get(String(req.params.seller));
@@ -1631,12 +1665,29 @@ ${preview ? `<details class="panel preview"><summary>Preview: full system prompt
 
   // ---- Leads and transcripts ----
 
+  const ASKED: Record<string, string> = { discount: "discount", freight: "freight", delivery_date: "delivery date", samples: "samples", site_visit: "site visit", payment_terms: "payment terms", other: "other" };
+  const FLAGS: Record<string, string> = { job_seeker: "Job seeker", spam: "Spam", cannot_supply: "Can't supply" };
+  /** What the bot noted on a lead for the team, under its requirements in the Leads table. */
+  function leadNotes(l: StoredLead): string {
+    const parts = [
+      l.flag ? `<span class="badge warn">${esc(FLAGS[l.flag] ?? l.flag)}</span>` : "",
+      l.channel === "voice" ? '<span class="badge info">Call</span>' : "",
+      l.application ? `<b>Use:</b> ${esc(l.application)}` : "",
+      l.relatedProduct ? `<b>Also:</b> ${esc(l.relatedProduct)}` : "",
+      l.buyerAsked?.length ? `<b>Asked for:</b> ${esc(l.buyerAsked.map((a) => ASKED[a] ?? a).join(", "))}` : "",
+      l.callback ? `<b>Call back:</b> ${esc(l.callback)}` : "",
+      l.notes?.length ? `<b>Couldn't answer:</b> ${esc(l.notes.join("; "))}` : "",
+      l.callSummary ? `<b>Summary:</b> ${esc(l.callSummary)}` : "",
+    ].filter(Boolean);
+    return parts.length ? `<span class="lead-notes">${parts.join(" · ")}</span>` : "";
+  }
+
   app.get("/admin/leads.csv", requireAdmin, (req, res) => {
-    const cols = ["createdAt", "seller", "name", "mobile", "product", "requirements", "quantity", "buyerType", "firm", "timeframe", "city", "pageUrl", "sessionId", "buyerId"] as const;
-    const lines = [[...cols, "langfuseSession", "mobileVerified", ...(req.query.test === "1" ? ["test"] : [])].join(",")];
+    const cols = ["createdAt", "seller", "name", "mobile", "product", "requirements", "quantity", "buyerType", "firm", "timeframe", "city", "application", "relatedProduct", "callback", "language", "flag", "callSummary", "channel", "pageUrl", "sessionId", "buyerId"] as const;
+    const lines = [[...cols, "buyerAsked", "unanswered", "langfuseSession", "mobileVerified", ...(req.query.test === "1" ? ["test"] : [])].join(",")];
     const withTest = req.query.test === "1";
     for (const lead of db.listLeads(10_000, sellerFilter(req), { includeTest: withTest })) {
-      lines.push([...cols.map((c) => csvCell(lead[c] ?? "")), csvCell(lead.chatId ? `${lead.seller}:${lead.chatId}` : ""), lead.mobileVerified === false ? "no (call)" : "yes", ...(withTest ? [lead.test ? "test" : ""] : [])].join(","));
+      lines.push([...cols.map((c) => csvCell(lead[c] ?? "")), csvCell((lead.buyerAsked ?? []).join("; ")), csvCell((lead.notes ?? []).join(" | ")), csvCell(lead.chatId ? `${lead.seller}:${lead.chatId}` : ""), lead.mobileVerified === false ? "no (call)" : "yes", ...(withTest ? [lead.test ? "test" : ""] : [])].join(","));
     }
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="leads${sellerFilter(req) ? `-${sellerFilter(req)}` : ""}.csv"`);
@@ -1656,7 +1707,7 @@ ${preview ? `<details class="panel preview"><summary>Preview: full system prompt
     const rows = leads
       .map(
         (l) =>
-          `<tr><td>${esc(fmtIST(l.createdAt))}</td><td>${esc(name(l.seller))}</td><td>${esc(l.name)}${l.test ? ' <span class="badge info">Test</span>' : ""}${l.buyerId ? `<br><span class="muted small">Buyer id ${esc(l.buyerId)}</span>` : ""}</td><td>${esc(l.mobile)}${l.mobileVerified === false ? '<br><span class="badge warn" title="Taken on a voice call without an OTP">Call, no OTP</span>' : ""}</td><td>${esc(l.product)}</td><td>${esc(l.requirements)}</td><td>${esc(l.quantity)}</td><td>${esc(l.buyerType ? l.buyerType.charAt(0).toUpperCase() + l.buyerType.slice(1) : "")}${l.firm ? `<br><span class="muted small">${esc(l.firm)}</span>` : ""}</td><td>${esc(l.timeframe ?? "")}</td><td>${esc(l.city)}</td><td><a class="btn small" href="${l.chatId && db.hasChat(l.chatId) ? `/admin/chats/${encodeURIComponent(l.chatId)}` : `/admin/transcript/${encodeURIComponent(l.sessionId)}${l.chatId ? `?chat=${encodeURIComponent(l.chatId)}` : ""}`}">Chat</a>${sessionLink(l.chatId ? `${l.seller}:${l.chatId}` : null)}</td></tr>`,
+          `<tr><td>${esc(fmtIST(l.createdAt))}</td><td>${esc(name(l.seller))}</td><td>${esc(l.name)}${l.test ? ' <span class="badge info">Test</span>' : ""}${l.buyerId ? `<br><span class="muted small">Buyer id ${esc(l.buyerId)}</span>` : ""}</td><td>${esc(l.mobile)}${l.mobileVerified === false ? '<br><span class="badge warn" title="Taken on a voice call without an OTP">Call, no OTP</span>' : ""}</td><td>${esc(l.product)}</td><td>${esc(l.requirements)}${leadNotes(l)}</td><td>${esc(l.quantity)}</td><td>${esc(l.buyerType ? l.buyerType.charAt(0).toUpperCase() + l.buyerType.slice(1) : "")}${l.firm ? `<br><span class="muted small">${esc(l.firm)}</span>` : ""}</td><td>${esc(l.timeframe ?? "")}</td><td>${esc(l.city)}</td><td><a class="btn small" href="${l.chatId && db.hasChat(l.chatId) ? `/admin/chats/${encodeURIComponent(l.chatId)}` : `/admin/transcript/${encodeURIComponent(l.sessionId)}${l.chatId ? `?chat=${encodeURIComponent(l.chatId)}` : ""}`}">Chat</a>${sessionLink(l.chatId ? `${l.seller}:${l.chatId}` : null)}</td></tr>`,
       )
       .join("");
     const options = [`<option value="">All sellers</option>`, ...sellers.list().map((s) => `<option value="${esc(s.config.slug)}"${s.config.slug === filter ? " selected" : ""}>${esc(s.config.name)}</option>`)].join("");

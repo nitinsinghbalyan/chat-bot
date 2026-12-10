@@ -26,6 +26,32 @@ export interface StoredSession {
 
 export type BotKeyKind = "live" | "test";
 
+type NoteField = "application" | "relatedProduct" | "callback" | "language" | "buyerAsked" | "flag" | "notes" | "callSummary" | "channel";
+
+/** The note columns of a lead, as stored: lists as comma text (buyer_asked) or JSON (notes). */
+function noteColumns(l: Pick<Lead, NoteField>) {
+  return {
+    application: l.application ?? "",
+    relatedProduct: l.relatedProduct ?? "",
+    callback: l.callback ?? "",
+    language: l.language ?? "",
+    buyerAsked: (l.buyerAsked ?? []).join(","),
+    flag: l.flag ?? "",
+    notes: l.notes?.length ? JSON.stringify(l.notes) : "",
+    callSummary: l.callSummary ?? "",
+    channel: l.channel ?? "",
+  };
+}
+
+function parseList(v: string): string[] {
+  try {
+    const a = JSON.parse(v);
+    return Array.isArray(a) ? a.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
 export interface StoredLead extends Lead {
   id: number;
 }
@@ -323,6 +349,13 @@ export class ChatDb {
     if (!(this.db.prepare("PRAGMA table_info(leads)").all() as Array<{ name: string }>).some((c) => c.name === "mobile_verified")) {
       this.db.exec("ALTER TABLE leads ADD COLUMN mobile_verified INTEGER NOT NULL DEFAULT 1");
     }
+    // What the bot notes for the team (Dec 2026, voice concept note): use, related product, callback slot,
+    // language, what the buyer asked for, a junk flag, unanswered questions, a short summary, the channel.
+    for (const col of ["application", "related_product", "callback", "language", "buyer_asked", "flag", "notes", "call_summary", "channel"]) {
+      if (!(this.db.prepare("PRAGMA table_info(leads)").all() as Array<{ name: string }>).some((c) => c.name === col)) {
+        this.db.exec(`ALTER TABLE leads ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`);
+      }
+    }
     // Keys made before key kinds existed served simulators, so they stay test keys.
     if (!(this.db.prepare("PRAGMA table_info(bot_keys)").all() as Array<{ name: string }>).some((c) => c.name === "kind")) {
       this.db.exec("ALTER TABLE bot_keys ADD COLUMN kind TEXT NOT NULL DEFAULT 'test'");
@@ -583,8 +616,10 @@ export class ChatDb {
     return Number(
       this.db
         .prepare(
-          `INSERT INTO leads (created_at, seller, session_id, mobile, name, product, requirements, quantity, city, page_url, chat_id, test, buyer_id, buyer_type, firm_name, timeframe, mobile_verified)
-           VALUES (@createdAt, @seller, @sessionId, @mobile, @name, @product, @requirements, @quantity, @city, @pageUrl, @chatId, @test, @buyerId, @buyerType, @firm, @timeframe, @mobileVerified)`,
+          `INSERT INTO leads (created_at, seller, session_id, mobile, name, product, requirements, quantity, city, page_url, chat_id, test, buyer_id, buyer_type, firm_name, timeframe, mobile_verified,
+             application, related_product, callback, language, buyer_asked, flag, notes, call_summary, channel)
+           VALUES (@createdAt, @seller, @sessionId, @mobile, @name, @product, @requirements, @quantity, @city, @pageUrl, @chatId, @test, @buyerId, @buyerType, @firm, @timeframe, @mobileVerified,
+             @application, @relatedProduct, @callback, @language, @buyerAsked, @flag, @notes, @callSummary, @channel)`,
         )
         .run({
           createdAt: lead.createdAt,
@@ -604,20 +639,50 @@ export class ChatDb {
           firm: lead.firm ?? "",
           timeframe: lead.timeframe ?? "",
           mobileVerified: lead.mobileVerified === false ? 0 : 1,
+          ...noteColumns(lead),
         }).lastInsertRowid,
     );
   }
 
   /** Updates the requirement details of a session's lead (save_lead called again after the ISQs). */
-  updateLead(seller: string, sessionId: string, fields: Pick<Lead, "product" | "requirements" | "quantity" | "city" | "buyerType" | "firm" | "timeframe" | "mobileVerified"> & { mobile?: string }): boolean {
+  updateLead(seller: string, sessionId: string, fields: Pick<Lead, "product" | "requirements" | "quantity" | "city" | "buyerType" | "firm" | "timeframe" | "mobileVerified" | NoteField> & { mobile?: string }): boolean {
     const row = this.db.prepare("SELECT id FROM leads WHERE seller = ? AND session_id = ? ORDER BY id DESC LIMIT 1").get(seller, sessionId) as { id: number } | undefined;
     if (!row) return false;
     // A mobile taken on a call can be corrected (save_mobile again); an OTP-verified one never changes here.
     if (fields.mobileVerified === false && fields.mobile) this.db.prepare("UPDATE leads SET mobile = ?, mobile_verified = 0 WHERE id = ?").run(fields.mobile, row.id);
     this.db
-      .prepare("UPDATE leads SET product = @product, requirements = @requirements, quantity = @quantity, city = @city, buyer_type = @buyerType, firm_name = @firm, timeframe = @timeframe WHERE id = @id")
-      .run({ product: fields.product, requirements: fields.requirements, quantity: fields.quantity, city: fields.city, buyerType: fields.buyerType ?? "", firm: fields.firm ?? "", timeframe: fields.timeframe ?? "", id: row.id });
+      .prepare(
+        `UPDATE leads SET product = @product, requirements = @requirements, quantity = @quantity, city = @city, buyer_type = @buyerType, firm_name = @firm, timeframe = @timeframe,
+           application = @application, related_product = @relatedProduct, callback = @callback, language = @language, buyer_asked = @buyerAsked, flag = @flag, notes = @notes, call_summary = @callSummary, channel = @channel
+         WHERE id = @id`,
+      )
+      .run({ product: fields.product, requirements: fields.requirements, quantity: fields.quantity, city: fields.city, buyerType: fields.buyerType ?? "", firm: fields.firm ?? "", timeframe: fields.timeframe ?? "", ...noteColumns(fields), id: row.id });
     return true;
+  }
+
+  /** This seller's latest real lead from a mobile, outside the given chat session (a returning buyer). */
+  lastLead(seller: string, mobile: string, notSessionId: string): { createdAt: string; name: string; product: string; quantity: string } | null {
+    const r = this.db
+      .prepare("SELECT created_at, name, product, quantity FROM leads WHERE seller = ? AND mobile = ? AND session_id != ? AND test = 0 AND flag = '' ORDER BY id DESC LIMIT 1")
+      .get(seller, mobile, notSessionId) as { created_at: string; name: string; product: string; quantity: string } | undefined;
+    return r ? { createdAt: r.created_at, name: r.name, product: r.product, quantity: r.quantity } : null;
+  }
+
+  /** The questions the bot couldn't answer in a seller's leads, newest first (to add to the FAQ). */
+  unansweredQuestions(seller: string, limit = 50): Array<{ question: string; at: string; chatId: string | null }> {
+    const rows = this.db.prepare("SELECT notes, created_at, chat_id FROM leads WHERE seller = ? AND test = 0 AND notes != '' ORDER BY id DESC LIMIT 500").all(seller) as Array<{ notes: string; created_at: string; chat_id: string | null }>;
+    const out: Array<{ question: string; at: string; chatId: string | null }> = [];
+    const seen = new Set<string>();
+    for (const r of rows) {
+      for (const q of parseList(r.notes)) {
+        const k = q.toLowerCase();
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push({ question: q, at: r.created_at, chatId: r.chat_id });
+        if (out.length >= limit) return out;
+      }
+    }
+    return out;
   }
 
   /** Newest first. Leads from simulated chats only with `includeTest`. */
@@ -645,6 +710,15 @@ export class ChatDb {
       ...(r.firm_name ? { firm: r.firm_name } : {}),
       ...(r.timeframe ? { timeframe: r.timeframe } : {}),
       ...(r.mobile_verified === 0 ? { mobileVerified: false } : {}),
+      ...(r.application ? { application: r.application } : {}),
+      ...(r.related_product ? { relatedProduct: r.related_product } : {}),
+      ...(r.callback ? { callback: r.callback } : {}),
+      ...(r.language ? { language: r.language } : {}),
+      ...(r.buyer_asked ? { buyerAsked: String(r.buyer_asked).split(",").filter(Boolean) } : {}),
+      ...(r.flag ? { flag: r.flag } : {}),
+      ...(r.notes ? { notes: parseList(r.notes) } : {}),
+      ...(r.call_summary ? { callSummary: r.call_summary } : {}),
+      ...(r.channel ? { channel: r.channel } : {}),
     }));
   }
 

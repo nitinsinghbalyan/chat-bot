@@ -12,7 +12,7 @@ import type { JevService } from "./jev.js";
 import type { CallRecord, ProductPicks } from "./productPick.js";
 import type { Session } from "./session.js";
 import type { MediaCard } from "./media.js";
-import { describeLeadStatus, executeTool, toolDefinitions, voiceToolDefinitions, type EnquirySummary, type LeadSink, type MediaSharer } from "./tools.js";
+import { describeLeadStatus, executeTool, toolDefinitions, voiceToolDefinitions, type EnquirySummary, type LeadSink, type MediaSharer, type PreviousLead } from "./tools.js";
 import { costDetails, noTracing, OTP_MASK, usageDetails, type Observation, type TraceSink } from "./tracing.js";
 
 export type AskFor = "mobile" | "otp" | "name" | null;
@@ -28,6 +28,8 @@ export interface ChatDeps {
   shareMedia?: MediaSharer;
   /** Where verified leads go (the database in production). */
   saveLead: LeadSink;
+  /** This seller's last lead from a mobile in another chat (a returning buyer). */
+  previousLead?: PreviousLead;
   /** Records sentences the output guardrails replaced. */
   logGuardrail?: (sessionId: string, interventions: Intervention[]) => void;
   model?: string;
@@ -179,7 +181,7 @@ export async function runTurn(
   buyerText: string,
   deps: ChatDeps,
   cb: TurnCallbacks = {},
-  opts: { pageUrl?: string; pageEntry?: CatalogueEntry | null; compare?: boolean; voice?: boolean } = {},
+  opts: { pageUrl?: string; pageEntry?: CatalogueEntry | null; compare?: boolean; voice?: boolean; listedPrices?: boolean } = {},
 ): Promise<TurnResult> {
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   const calls: CallRecord[] = [];
@@ -194,6 +196,8 @@ export async function runTurn(
   const trace = deps.trace ?? noTracing;
   // A call: need first, the mobile at the end without an OTP, at most a few spec questions (tools.ts, isqTracker.ts).
   if (opts.voice) session.lead.channel = "voice";
+  // Listed rates are said only on a call, and only while the seller's "Say listed price on calls" switch is on.
+  const sayPrices = !!opts.voice && opts.listedPrices !== false;
   const leadStageBefore = session.lead.stage;
   // While an OTP is expected, the buyer's message is the code: keep it out of the trace.
   const traceText = (t: string) => (leadStageBefore === "otp_sent" ? t.split(buyerText).join(OTP_MASK) : t);
@@ -218,7 +222,7 @@ export async function runTurn(
   const userContent = renderUserPrompt({
     currentPage: opts.pageEntry ? `${opts.pageEntry.title} (${opts.pageEntry.url})` : undefined,
     leadStatus: describeLeadStatus(session.lead, isqs),
-    catalogue: formatCatalogueHits(hits, { listedPrices: opts.voice }),
+    catalogue: formatCatalogueHits(hits, { listedPrices: sayPrices }),
     buyerMessage: buyerText,
     operatorNotes: opts.voice ? [...session.pendingNotes, VOICE_NOTE] : session.pendingNotes,
     sellerInstructions: deps.sellerInstructions,
@@ -232,7 +236,7 @@ export async function runTurn(
   const filter = new OutputFilter({
     // Guardrail 1: the bot never states a price, so no amount is ever allowed through; on a voice
     // call only the seller's listed rates may be said (as indicative).
-    allowedPrices: opts.voice ? listedPrices(session) : [],
+    allowedPrices: sayPrices ? listedPrices(session) : [],
     allowedPhones: [...deps.kb.allowedPhones, ...(session.lead.mobile ? [session.lead.mobile] : [])],
     allowedDomains: deps.kb.allowedDomains,
   });
@@ -342,7 +346,7 @@ export async function runTurn(
         const savedBefore = session.lead.saved ?? session.lead.stage === "captured";
         const tool = trace.start(tu.name, "tool", { input: tu.name === "verify_otp" ? { otp: OTP_MASK } : tu.input });
         // save_lead also sets the chat's product from the named one and marks the questions it answers (tools.ts).
-        const r = executeTool(session, tu.name, tu.input, { saveLead: deps.saveLead, pageUrl: opts.pageUrl, shareMedia: deps.shareMedia, isqs });
+        const r = executeTool(session, tu.name, tu.input, { saveLead: deps.saveLead, pageUrl: opts.pageUrl, shareMedia: deps.shareMedia, isqs, previousLead: deps.previousLead });
         if (r.ui?.chips) {
           chips = r.ui.chips;
           markAsked(session.lead, plan(), r.ui.chips);

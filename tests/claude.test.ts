@@ -85,7 +85,7 @@ describe("runTurn", () => {
     const req = requests[0];
     expect(req.system).toEqual([{ type: "text", text: "SYSTEM", cache_control: { type: "ephemeral" } }]);
     expect(req.tool_choice).toEqual({ type: "auto" });
-    expect(req.tools.map((t: any) => t.name)).toEqual(["send_otp", "verify_otp", "save_lead", "show_options", "share_media"]);
+    expect(req.tools.map((t: any) => t.name)).toEqual(["send_otp", "verify_otp", "save_lead", "show_options", "estimate_quantity", "share_media"]);
     expect(req.output_config).toEqual({ effort: "low" });
     expect(req.fallbacks).toBe("default");
     expect(req.betas).toEqual(["server-side-fallback-2026-07-01"]);

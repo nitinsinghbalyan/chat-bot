@@ -72,12 +72,24 @@ export const toolDefinitions: Anthropic.Beta.BetaTool[] = [
         firm: { type: "string", description: "The buyer's firm or company name, when they buy for a business. Empty string otherwise." },
         timeframe: { type: "string", description: "When the buyer plans to buy, e.g. \"Within a month\". Empty string if not asked yet." },
         city: { type: "string", description: "The delivery city. Empty string if not given yet." },
+        application: { type: "string", description: "What the buyer will use it for (application, industry or site), in their words. Empty string if not asked yet." },
+        related_product: { type: "string", description: "A related product from our sources the buyer also wants a quote for, after you suggested it. Empty string if none." },
+        callback: { type: "string", description: "When the buyer wants our team to call, as they chose it (e.g. \"Tomorrow 11 AM\"). Empty string if not asked yet." },
+        language: { type: "string", enum: ["", "english", "hindi", "hinglish", "gujarati"], description: "The language the buyer speaks." },
+        buyer_asked: {
+          type: "array",
+          items: { type: "string", enum: ["discount", "freight", "delivery_date", "samples", "site_visit", "payment_terms", "other"] },
+          description: "Things the buyer asked for that only our team can answer (a discount, freight, a delivery date, samples, a site visit, payment terms). Empty list if none.",
+        },
+        flag: { type: "string", enum: ["", "job_seeker", "spam", "cannot_supply"], description: "Set only when the chat is not a real enquiry: a job seeker, spam or a sales pitch, or a product we don't list. Empty string otherwise." },
+        notes: { type: "array", items: { type: "string" }, description: "The buyer's questions you could not answer from the sources, each in a few words, for our team. Empty list if none." },
+        call_summary: { type: "string", description: "With complete set to true: one or two sentences for our team on the buyer and what they need. Empty string otherwise." },
         complete: {
           type: "boolean",
           description: "True once every qualification question is answered (or none apply), and when saving a correction the buyer made afterwards. False on the first save before the qualification questions.",
         },
       },
-      required: ["name", "product", "specs", "requirements", "quantity", "buyer_type", "firm", "timeframe", "city", "complete"],
+      required: ["name", "product", "specs", "requirements", "quantity", "buyer_type", "firm", "timeframe", "city", "application", "related_product", "callback", "language", "buyer_asked", "flag", "notes", "call_summary", "complete"],
       additionalProperties: false,
     },
   },
@@ -93,6 +105,25 @@ export const toolDefinitions: Anthropic.Beta.BetaTool[] = [
         options: { type: "array", items: { type: "string" }, description: "2 to 8 short answer options, in the order to show them." },
       },
       required: ["options"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "estimate_quantity",
+    description:
+      "Work out roughly how many pieces cover an area (tiles, bricks, sheets, panels), when the buyer gives an area instead of a count. Use only a piece size from the PRODUCT CARDS, the SELLER CATALOGUE or the buyer. Say the result as approximate (\"about N pieces; our team will confirm\"), then ask the buyer to confirm the quantity.",
+    strict: true,
+    eager_input_streaming: true,
+    input_schema: {
+      type: "object",
+      properties: {
+        area: { type: "number", description: "The area to cover." },
+        unit: { type: "string", enum: ["sqft", "sqm"], description: "The area's unit: square feet or square metres." },
+        piece_length_mm: { type: "number", description: "Length of one piece in mm." },
+        piece_width_mm: { type: "number", description: "Width of one piece in mm." },
+        wastage_percent: { type: "number", description: "Extra for cutting and breakage, usually 5." },
+      },
+      required: ["area", "unit", "piece_length_mm", "piece_width_mm", "wastage_percent"],
       additionalProperties: false,
     },
   },
@@ -157,7 +188,24 @@ const inputSchemas = {
       firm: z.string().max(120).default(""),
       timeframe: z.string().max(60).default(""),
       city: z.string().max(100),
+      application: z.string().max(200).default(""),
+      related_product: z.string().max(200).default(""),
+      callback: z.string().max(80).default(""),
+      language: z.enum(["", "english", "hindi", "hinglish", "gujarati"]).default(""),
+      buyer_asked: z.array(z.enum(["discount", "freight", "delivery_date", "samples", "site_visit", "payment_terms", "other"])).max(7).default([]),
+      flag: z.enum(["", "job_seeker", "spam", "cannot_supply"]).default(""),
+      notes: z.array(z.string().trim().max(200)).max(10).default([]),
+      call_summary: z.string().max(600).default(""),
       complete: z.boolean().default(false),
+    })
+    .strict(),
+  estimate_quantity: z
+    .object({
+      area: z.number().positive("the area must be more than 0").max(10_000_000),
+      unit: z.enum(["sqft", "sqm"]),
+      piece_length_mm: z.number().positive("give the piece length in mm").max(100_000),
+      piece_width_mm: z.number().positive("give the piece width in mm").max(100_000),
+      wastage_percent: z.number().min(0).max(50).default(5),
     })
     .strict(),
   show_options: z
@@ -215,6 +263,19 @@ export interface Lead {
   timeframe?: string;
   /** False when the mobile was taken on a voice call without an OTP. */
   mobileVerified?: boolean;
+  application?: string;
+  relatedProduct?: string;
+  callback?: string;
+  language?: string;
+  /** What the buyer asked for that only the team can answer: discount, freight, delivery_date, … */
+  buyerAsked?: string[];
+  /** "job_seeker", "spam" or "cannot_supply" when it isn't a real enquiry. */
+  flag?: string;
+  /** Questions the bot couldn't answer. */
+  notes?: string[];
+  callSummary?: string;
+  /** "voice" for a call; otherwise a chat. */
+  channel?: string;
 }
 
 export type LeadSink = (lead: Lead) => void;
@@ -250,10 +311,32 @@ export function buyerKind(v: string | undefined): "individual" | "business" | ""
   return "";
 }
 
+/** The enquiry details that hold text (the rest are lists). */
+type TextDetail = { [K in keyof EnquiryDetails]-?: NonNullable<EnquiryDetails[K]> extends string ? K : never }[keyof EnquiryDetails];
+
+/** The lead columns beyond the first save's: the closing details and what the bot noted for the team. */
+function detailColumns(lead: LeadState): Partial<Lead> {
+  const d = lead.details ?? {};
+  return {
+    buyerType: d.buyerType ?? "",
+    firm: buyerKind(d.buyerType) === "individual" ? "" : (d.firm ?? ""),
+    timeframe: d.timeframe ?? "",
+    application: d.application ?? "",
+    relatedProduct: d.relatedProduct ?? "",
+    callback: d.callback ?? "",
+    language: d.language ?? "",
+    buyerAsked: d.buyerAsked ?? [],
+    flag: d.flag ?? "",
+    notes: d.notes ?? [],
+    callSummary: d.callSummary ?? "",
+    channel: lead.channel ?? "",
+  };
+}
+
 /** The details saved so far with this call's non-empty fields on top. */
 export function mergeDetails(prev: EnquiryDetails | undefined, input: SaveLeadInput): EnquiryDetails {
   const next: EnquiryDetails = { ...(prev ?? {}) };
-  const take = (k: keyof EnquiryDetails, v: string) => {
+  const take = (k: TextDetail, v: string) => {
     if (v.trim()) next[k] = v.trim();
   };
   take("product", input.product);
@@ -263,6 +346,16 @@ export function mergeDetails(prev: EnquiryDetails | undefined, input: SaveLeadIn
   take("timeframe", input.timeframe);
   take("city", input.city);
   take("requirements", requirementsText(input));
+  take("application", input.application);
+  take("relatedProduct", input.related_product);
+  take("callback", input.callback);
+  take("language", input.language);
+  take("flag", input.flag);
+  take("callSummary", input.call_summary);
+  // Lists add up across calls, so a later call that leaves them out never drops what was noted.
+  const union = (a: string[] | undefined, b: string[]) => [...new Set([...(a ?? []), ...b.map((x) => x.trim()).filter(Boolean)])];
+  if (input.buyer_asked.length) next.buyerAsked = union(next.buyerAsked, input.buyer_asked);
+  if (input.notes.length) next.notes = union(next.notes, input.notes).slice(-20);
   const kind = buyerKind(next.buyerType);
   if (kind) next.buyerType = kind;
   return next;
@@ -300,11 +393,14 @@ export function enquirySummary(input: SaveLeadInput, name: string, mobile: strin
     { label: "Product", value: d.product ?? input.product.trim() },
     ...answeredSpecs(input),
     { label: "Other details", value: input.requirements.trim() },
+    { label: "Use", value: d.application ?? "" },
     { label: "Quantity", value: d.quantity ?? "" },
+    { label: "Also interested in", value: d.relatedProduct ?? "" },
     { label: "Buying as", value: kind === "business" ? "Business" : kind === "individual" ? "Individual" : (d.buyerType ?? "") },
     { label: "Firm", value: kind === "individual" ? "" : (d.firm ?? "") },
     { label: "Time frame", value: d.timeframe ?? "" },
     { label: "Delivery city", value: d.city ?? "" },
+    { label: "Call back", value: d.callback ?? "" },
     { label: "Name", value: name },
     { label: "Mobile", value: maskMobile(mobile) },
   ].filter((r) => r.value);
@@ -338,6 +434,43 @@ function nextAsk(lead: LeadState, src: IsqSource | null | undefined): string | n
   return closingStep(d, plan?.unit) ?? contactStep(lead);
 }
 
+/**
+ * Callback slots for the buyer to pick after the summary, in IST: the next two of 11 AM and 4 PM at
+ * least an hour away (no Sundays), plus "Other time". The team calls then; nothing is booked.
+ */
+export function callbackSlots(now = new Date()): string[] {
+  const IST = 5.5 * 3600_000;
+  const local = new Date(now.getTime() + IST);
+  const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const out: string[] = [];
+  for (let day = 0; day < 4 && out.length < 2; day++) {
+    const d = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() + day));
+    if (d.getUTCDay() === 0) continue;
+    for (const hour of [11, 16]) {
+      if (out.length >= 2) break;
+      const at = d.getTime() + hour * 3600_000;
+      if (at - local.getTime() < 3600_000) continue;
+      const name = day === 0 ? "Today" : day === 1 ? "Tomorrow" : days[d.getUTCDay()];
+      out.push(`${name} ${hour > 12 ? hour - 12 : hour} ${hour >= 12 ? "PM" : "AM"}`);
+    }
+  }
+  return [...out, "Other time"];
+}
+
+/** After the summary: ask when the team should call (once), or close when that is known. */
+function afterSummary(lead: LeadState): string {
+  const cb = lead.details?.callback;
+  if (cb) return `The buyer wants our team to call: ${cb}. Thank them in a few words; don't promise anything beyond that.`;
+  return `When the buyer says it's all correct, ask when our team should call them, with show_options ${callbackSlots().map((o) => `"${o}"`).join(", ")}; for "Other time", ask the day and time in words. Then call save_lead with all the details, callback set to their answer, and complete set to false.`;
+}
+
+/** "Returning buyer: …" for a mobile that enquired with this seller before. */
+function returningLine(lead: LeadState): string {
+  const r = lead.returning;
+  if (!r) return "";
+  return ` Returning buyer: their last enquiry (${r.date}${r.name ? `, as ${r.name}` : ""}) was for ${r.product || "a product"}${r.quantity ? `, ${r.quantity}` : ""}. Welcome them back in a few words and ask if they need the same again or something new.`;
+}
+
 const SUMMARY_SHOWN =
   "The buyer now sees a summary card with all these details. In one short sentence, say our team will contact them and ask if anything needs changing, then call show_options with \"All correct\" and \"Change a detail\". Do not repeat the details or promise a time.";
 
@@ -358,13 +491,13 @@ export function describeLeadStatus(lead: LeadState, src?: IsqSource | null): str
     case "verified":
       return lead.name
         ? `Mobile ${maskMobile(lead.mobile!)} verified and the buyer's name (${lead.name}) is already known: call save_lead straight away with that name; do not ask for it.`
-        : `Mobile ${maskMobile(lead.mobile!)} verified: the buyer is logged in. In one short message, say they're verified, welcome them to our company (say its name) and ask for their name. When they give it, call save_lead straight away.`;
+        : `Mobile ${maskMobile(lead.mobile!)} verified: the buyer is logged in. In one short message, say they're verified, welcome them to our company (say its name) and ask for their name. When they give it, call save_lead straight away.${returningLine(lead)}`;
     case "captured":
       if (!lead.saved) {
         return `The buyer, ${lead.name} (mobile ${maskMobile(lead.mobile!)}), is already identified by the platform that opened this chat. Never ask for contact details or an OTP. Greet them by name in a few words.${nextLine} Call save_lead (with the name ${lead.name}) as details arrive, and with complete set to true after the delivery city.`;
       }
       return lead.summarized
-        ? `Enquiry saved for ${lead.name} (mobile ${maskMobile(lead.mobile!)}) and the buyer has seen the summary card. Do not ask for contact details again. If the buyer corrects or adds a detail, call save_lead again with all the details and complete set to true; this updates the enquiry and shows a new summary.`
+        ? `Enquiry saved for ${lead.name} (mobile ${maskMobile(lead.mobile!)}) and the buyer has seen the summary card. Do not ask for contact details again. If the buyer corrects or adds a detail, call save_lead again with all the details and complete set to true; this updates the enquiry and shows a new summary. ${afterSummary(lead)}`
         : `Enquiry saved for ${lead.name} (mobile ${maskMobile(lead.mobile!)}). Do not ask for contact details again.${nextLine} One question per message; call save_lead with the details as they arrive, and with complete set to true after the delivery city.`;
     case "locked":
       return lead.otpSends >= MAX_OTP_SENDS
@@ -388,19 +521,33 @@ function leadRow(session: Session, lead: LeadState, pageUrl?: string): Lead {
     city: d.city ?? "",
     pageUrl,
     chatId: session.chatId,
-    buyerType: d.buyerType ?? "",
-    firm: buyerKind(d.buyerType) === "individual" ? "" : (d.firm ?? ""),
-    timeframe: d.timeframe ?? "",
+    ...detailColumns(lead),
     ...(lead.buyerId ? { buyerId: lead.buyerId } : {}),
     ...(lead.mobileUnverified ? { mobileVerified: false } : {}),
   };
+}
+
+/** This seller's last enquiry from a mobile in another chat, for "welcome back" (db.lastLead). */
+export type PreviousLead = (mobile: string) => { createdAt: string; name: string; product: string; quantity: string } | null;
+
+function noteReturning(lead: LeadState, previous?: PreviousLead) {
+  const p = lead.mobile && previous ? previous(lead.mobile) : null;
+  lead.returning = p ? { date: p.createdAt.slice(0, 10), name: p.name, product: p.product, quantity: p.quantity } : undefined;
+}
+
+/** Pieces to cover an area, rounded up, with the working (estimate_quantity). */
+export function estimatePieces(i: { area: number; unit: "sqft" | "sqm"; piece_length_mm: number; piece_width_mm: number; wastage_percent: number }) {
+  const sqm = i.unit === "sqft" ? i.area * 0.09290304 : i.area;
+  const piece = (i.piece_length_mm * i.piece_width_mm) / 1e6;
+  const pieces = Math.ceil((sqm / piece) * (1 + i.wastage_percent / 100));
+  return { pieces, sqm: Math.round(sqm * 100) / 100, pieceSqm: piece };
 }
 
 export function executeTool(
   session: Session,
   name: string,
   rawInput: unknown,
-  opts: { saveLead: LeadSink; pageUrl?: string; shareMedia?: MediaSharer; isqs?: IsqSource | null },
+  opts: { saveLead: LeadSink; pageUrl?: string; shareMedia?: MediaSharer; isqs?: IsqSource | null; previousLead?: PreviousLead },
 ): ToolResult {
   if (!(name in inputSchemas)) return { content: `Unknown tool: ${name}`, isError: true };
   const parsed = inputSchemas[name as ToolName].safeParse(rawInput);
@@ -422,6 +569,16 @@ export function executeTool(
       return { content: `Shown ${options.length} reply buttons under your message. End your turn now and wait for the buyer's answer.`, isError: false, ui: { chips: options } };
     }
 
+    case "estimate_quantity": {
+      const input = parsed.data as z.infer<typeof inputSchemas.estimate_quantity>;
+      const r = estimatePieces(input);
+      const big = r.pieces >= 1000 ? ` (about ${Math.round(r.pieces / 100) * 100})` : "";
+      return {
+        content: `About ${r.pieces} pieces${big}: ${input.area} ${input.unit} = ${r.sqm} sq m, one ${input.piece_length_mm} x ${input.piece_width_mm} mm piece covers ${r.pieceSqm.toFixed(4)} sq m, plus ${input.wastage_percent}% for cutting and breakage. Say it as approximate ("about N; our team will confirm"), ask the buyer to confirm the quantity, and save the quantity they confirm.`,
+        isError: false,
+      };
+    }
+
     case "share_media": {
       const input = parsed.data as z.infer<typeof inputSchemas.share_media>;
       if (!opts.shareMedia) return { content: "Media sharing is not available in this chat.", isError: true };
@@ -436,6 +593,7 @@ export function executeTool(
       if (!normalized) return { content: "That is not a valid 10-digit Indian mobile number. Ask the buyer to say it again, slowly, digit by digit.", isError: true };
       lead.mobile = normalized;
       lead.mobileUnverified = true;
+      noteReturning(lead, opts.previousLead);
       const readBack = `${normalized.slice(0, 5)} ${normalized.slice(5)}`;
       if (lead.name) {
         // Saved now, so the enquiry reaches the team even if the call drops before the summary.
@@ -445,7 +603,7 @@ export function executeTool(
       }
       const next = nextAsk(lead, opts.isqs);
       return {
-        content: `Mobile saved (no OTP on a call): ${readBack}. Read it back to the buyer in two groups of digits, said as words, and ask if it is right; if they correct it, call save_mobile again. Then ${next ? `ask ${next}` : lead.summarized ? "carry on" : "call save_lead with every detail and complete set to true"}.`,
+        content: `Mobile saved (no OTP on a call): ${readBack}.${lead.returning ? ` ${returningLine(lead).replace(" and ask if they need the same again or something new", "")}` : ""} Read it back to the buyer in two groups of digits, said as words, and ask if it is right; if they correct it, call save_mobile again. Then ${next ? `ask ${next}` : lead.summarized ? "carry on" : "call save_lead with every detail and complete set to true"}.`,
         isError: false,
       };
     }
@@ -477,6 +635,7 @@ export function executeTool(
       }
       if (otp.replace(/\s/g, "") === config.DEMO_OTP) {
         lead.stage = "verified";
+        noteReturning(lead, opts.previousLead);
         return { content: "OTP verified. Now ask for the buyer's name.", isError: false };
       }
       lead.otpAttempts++;
@@ -508,7 +667,7 @@ export function executeTool(
       // the model never decides on its own that the enquiry is complete.
       lead.details = mergeDetails(lead.details, input);
       const d = lead.details;
-      const extra = { buyerType: d.buyerType ?? "", firm: buyerKind(d.buyerType) === "individual" ? "" : (d.firm ?? ""), timeframe: d.timeframe ?? "" };
+      const extra = detailColumns(lead);
       // Later calls may leave out what an earlier one saved: the lead row keeps the merged details.
       Object.assign(fields, { product: d.product ?? fields.product, requirements: fields.requirements || (lead.channel === "voice" ? (d.requirements ?? "") : ""), quantity: d.quantity ?? fields.quantity, city: d.city ?? fields.city });
       // On a call the enquiry is gathered before the name and mobile: kept in the session until both are in.
@@ -530,6 +689,7 @@ export function executeTool(
         lead.saved = true;
         if (stillNeeded) return { content: `Enquiry updated, but it is not complete yet: ${stillNeeded}`, isError: false };
         if (!input.complete) {
+          if (lead.summarized) return { content: `Enquiry updated. ${afterSummary(lead)}`, isError: false };
           const next = nextAsk(lead, src);
           return { content: `Enquiry updated. ${next ? `Next, ask ${next}.` : "Every detail is known: call save_lead with all of them and complete set to true."}`, isError: false };
         }
