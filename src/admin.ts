@@ -18,7 +18,7 @@ import { isSellerFileKind, SELLER_FILES, type SellerFileKind } from "./sellerFil
 import { parseSellerFile, sellerConfigSchema, SLUG_RE, type SellerContext, type SellerRegistry } from "./sellers.js";
 import { esc } from "./site/html.js";
 import { mountChats } from "./adminChats.js";
-import { mountLeadManager } from "./adminLeadManager.js";
+import { leadManagerPath, mountLeadManager } from "./adminLeadManager.js";
 import { backupName, RESTORE_LIMIT_BYTES, stageRestore, writeBackup } from "./backup.js";
 import { buildCommit, config, paths } from "./config.js";
 import { isJevMode, JEV_MODE_SETTING, type JevMode, type JevService } from "./jev.js";
@@ -150,19 +150,39 @@ const plural = (n: number, word: string, pl = `${word}s`) => `${n.toLocaleString
 /** The Sellers page: filters the rows by the search box and the status chips. */
 const LIST_SCRIPT = `<script>
 (function () {
-  var f = document.getElementById("seller-filter"), chips = document.querySelectorAll(".chip[data-filter]"), rows = document.querySelectorAll(".srow");
-  var empty = document.querySelector(".empty-filter"), status = "all";
+  var f = document.getElementById("seller-filter"), sort = document.getElementById("seller-sort"), chips = document.querySelectorAll(".chip[data-filter]");
+  var rows = document.querySelectorAll("[data-seller-row]"), empty = document.querySelector(".empty-filter"), status = "all";
+  function match(r) {
+    if (status === "all") return true;
+    if (status === "stale") return r.getAttribute("data-stale") === "true";
+    if (status === "no-persona") return r.getAttribute("data-persona") !== "custom";
+    if (status === "crawl-failed") return r.getAttribute("data-crawl") === "failed";
+    if (status === "crawl-partial") return r.getAttribute("data-crawl") === "partial";
+    return true;
+  }
   function apply() {
     var t = f ? f.value.trim().toLowerCase() : "", shown = 0;
     rows.forEach(function (r) {
-      var hit = (!t || r.getAttribute("data-search").indexOf(t) !== -1) &&
-        (status === "all" || (status === "crawl-failed" && r.getAttribute("data-crawl") === "failed") || (status === "crawl-partial" && r.getAttribute("data-crawl") === "partial") || (status === "no-persona" && r.getAttribute("data-persona") === "none"));
+      var hit = (!t || r.getAttribute("data-search").indexOf(t) !== -1) && match(r);
       r.hidden = !hit;
       if (hit) shown++;
     });
     if (empty) empty.hidden = shown > 0;
   }
+  function order() {
+    var by = sort ? sort.value : "name";
+    ["tbody", ".scards"].forEach(function (sel) {
+      var box = document.querySelector(sel);
+      if (!box) return;
+      Array.prototype.slice.call(box.children).sort(function (a, b) {
+        if (by === "updated") return Number(b.getAttribute("data-updated")) - Number(a.getAttribute("data-updated"));
+        if (by === "products") return Number(b.getAttribute("data-products")) - Number(a.getAttribute("data-products"));
+        return a.getAttribute("data-name").localeCompare(b.getAttribute("data-name"));
+      }).forEach(function (el) { box.appendChild(el); });
+    });
+  }
   if (f) f.addEventListener("input", apply);
+  if (sort) sort.addEventListener("change", order);
   chips.forEach(function (c) {
     c.addEventListener("click", function () {
       status = c.getAttribute("data-filter");
@@ -417,6 +437,9 @@ export function mountAdmin(app: Express, d: AdminDeps) {
     }
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Robots-Tag", "noindex");
+    // A flag (no secret) that lets the seller websites show this browser the Website | Lead Manager switch.
+    const https = req.secure || String(req.headers["x-forwarded-proto"] ?? "").split(",")[0].trim() === "https";
+    res.append("Set-Cookie", `sa_admin=1; Path=/; Max-Age=2592000; SameSite=Lax${https ? "; Secure" : ""}`);
     next();
   }
 
@@ -688,26 +711,66 @@ export function mountAdmin(app: Express, d: AdminDeps) {
     }${st.activeKeys ? badge(plural(st.activeKeys, "API key"), "", "Keys for the bot API (integrations and simulators)", true) : ""}</div>`;
   }
 
-  /** One row of the sellers table. The name and Manage open the seller's page. */
-  function sellerListRow(s: SellerContext, leads: number): string {
+  /** Each seller's avatar in its brand colour (a style block: the admin pages keep no inline styles). */
+  const brandStyles = (list: SellerContext[]) =>
+    `<style>${list
+      .map((s) => (typeof s.config.color === "string" && /^#[0-9a-f]{3,8}$/i.test(s.config.color.trim()) ? `[data-seller="${esc(s.config.slug)}"] .sav{background:${s.config.color.trim()}}` : ""))
+      .join("")}</style>`;
+
+  /** When the seller's catalogue last changed (KB JSON upload or crawl), and whether that is over 30 days ago. */
+  function catalogueAge(s: SellerContext) {
+    const times = [s.uploaded ? new Date(s.uploaded.uploadedAt) : null, s.crawledAt].filter((d): d is Date => !!d && !isNaN(d.getTime()));
+    const at = times.length ? new Date(Math.max(...times.map((d) => d.getTime()))) : null;
+    return { at, stale: !at || Date.now() - at.getTime() > 30 * 864e5 };
+  }
+
+  /** One seller on the Sellers page: a table row (desktop) and a card (phone), per the Sellers board. The name opens the seller's page. */
+  function sellerListRow(s: SellerContext, leads: number): { row: string; card: string } {
     const slug = esc(s.config.slug);
-    const u = s.uploaded;
     const persona = personaState(s);
     const st = sellerStats(s, leads);
-    const [updated, sub, title] = u ? [ago(u.uploadedAt), "JSON upload", fmtIST(u.uploadedAt)] : s.crawledAt ? [ago(s.crawledAt), "Crawled", fmtIST(s.crawledAt)] : ["Not crawled", "", ""];
-    return `<div class="srow" id="seller-${slug}" data-search="${esc(`${s.config.name} ${s.config.slug}`.toLowerCase())}" data-crawl="${crawlKey(s)}" data-persona="${personaKey(persona)}">
-  <div class="who"><span class="avatar" aria-hidden="true">${initialOf(s)}</span><div class="who-text"><a href="/admin/sellers/${slug}">${esc(s.config.name)}</a><span class="small">${slug} · ${sourceLabel(s)}${engineOf(s) === "jev" ? ' · <span class="engine-jev">Jev engine</span>' : ""}</span></div></div>
-  ${sellerBadges(s, st, persona)}
-  <a class="n" href="/admin/leads?seller=${slug}" data-label="Leads" title="Leads">${st.leads}</a>
-  <span class="n" data-label="Products">${st.products}</span>
-  <span class="n" data-label="Categories">${st.categories}</span>
-  <div class="upd"${title ? ` title="${esc(title)}"` : ""}><span>${esc(updated)}</span>${sub ? `<span class="muted-2 small">${sub}</span>` : ""}</div>
-  <div class="acts">
-    <a class="btn ghost small" href="/s/${slug}/" target="_blank" rel="noopener">View site ${icon("external", 14)}</a>
-    <a class="btn outline small" href="/admin/sellers/${slug}#keys" data-keys="${slug}" title="Keys for the bot API (integrations and chat simulators)">API key</a>
-    <a class="btn small" href="/admin/sellers/${slug}">Manage ${icon("chevron", 14)}</a>
-  </div>
-</div>`;
+    const bc = s.kb.businessCard;
+    const city = String(bc.location ?? "").split("(")[0].trim();
+    const sub = [bc.nature?.join(", "), city].filter(Boolean).join(" · ") || `${s.config.slug} · ${sourceLabel(s)}`;
+    const cards = s.kb.productCards.length;
+    const { at, stale } = catalogueAge(s);
+    const crawl = crawlKey(s);
+    const cats = s.catalogue.list("category").map((c) => c.title).filter(Boolean);
+    const topCats = cats.length
+      ? `<div class="scats">${cats
+          .slice(0, 2)
+          .map((c) => `<span class="schip">${esc(c)}</span>`)
+          .join("")}${cats.length > 2 ? `<span class="schip more">+${cats.length - 2} more</span>` : ""}</div>`
+      : '<span class="lbl">No categories</span>';
+    const tags = [
+      personaKey(persona) === "custom" ? '<span class="schip ok">✓ Brand persona</span>' : "",
+      engineOf(s) === "jev" ? '<span class="schip info">Jev engine</span>' : "",
+      crawl === "failed" ? '<span class="schip err">Crawl failed</span>' : crawl === "partial" ? '<span class="schip warn">Crawl partial</span>' : "",
+      `<a class="schip link" href="/admin/leads?seller=${slug}" title="This seller's leads">${plural(st.leads, "lead")}</a>`,
+    ].join("");
+    const pages = s.sitemapPages;
+    const updated = `<div class="supd${stale ? " stale" : ""}"${at ? ` title="${esc(fmtIST(at.toISOString()))}"` : ""}><span class="dot ${stale ? "warn" : "ok"}" aria-hidden="true"></span><span>${at ? esc(ago(at)) : "Never updated"}</span></div>
+<div class="lbl">${stale ? `${plural(pages, "page")} · <a href="/admin/sellers/${slug}#catalogue">Re-crawl</a>` : `${plural(pages, "page")} in sitemap`}</div>`;
+    const name = `<a class="sname" href="/admin/sellers/${slug}">${esc(s.config.name)}</a>`;
+    const av = `<span class="sav" aria-hidden="true">${initialOf(s)}</span>`;
+    const keysTitle = `${plural(st.activeKeys, "API key")} for the bot API (integrations and chat simulators)`;
+    const acts = (cls: string) => `<a class="btn ${cls}" href="/s/${slug}/" target="_blank" rel="noopener">Visit site</a><a class="btn ${cls}" href="/admin/sellers/${slug}/prompts">Prompts</a><a class="btn ${cls}" href="/admin/sellers/${slug}#keys" data-keys="${slug}" title="${esc(keysTitle)}">API key</a>`;
+    const data = `data-seller-row data-seller="${slug}" data-search="${esc(`${s.config.name} ${s.config.slug} ${sub}`.toLowerCase())}" data-crawl="${crawl}" data-persona="${personaKey(persona)}" data-stale="${stale}" data-name="${esc(s.config.name.toLowerCase())}" data-updated="${at ? at.getTime() : 0}" data-products="${st.products}"`;
+    const row = `<tr class="srow" id="seller-${slug}" ${data}>
+  <td><div class="swho">${av}<div class="swho-text">${name}<div class="lbl">${esc(sub)}</div><div class="stags">${tags}</div></div></div></td>
+  <td><div class="snum">${plural(st.products, "product")}</div><div class="lbl">${plural(st.categories, "category", "categories")} · ${plural(cards, "card")}</div></td>
+  <td>${updated}</td>
+  <td>${topCats}</td>
+  <td><div class="sacts">${acts("small")}</div></td>
+</tr>`;
+    const card = `<li class="scard" ${data}>
+  <div class="swho">${av}<div class="swho-text">${name}<div class="lbl">${esc(sub)}</div><div class="stags">${tags}</div></div></div>
+  <div class="scard-nums"><span><b>${st.products}</b> ${st.products === 1 ? "product" : "products"}</span><span><b>${st.categories}</b> ${st.categories === 1 ? "category" : "categories"}</span><span><b>${cards}</b> ${cards === 1 ? "card" : "cards"}</span></div>
+  <div class="scard-upd">${updated}</div>
+  ${topCats}
+  <div class="sacts">${acts("")}</div>
+</li>`;
+    return { row, card };
   }
 
   /** The Manage menu on the seller page. */
@@ -718,7 +781,7 @@ export function mountAdmin(app: Express, d: AdminDeps) {
 ${s.uploaded ? `<a role="menuitem" href="/admin/sellers/${slug}/kb.json">Download KB JSON</a>` : ""}
 <a role="menuitem" href="/admin/sellers/${slug}/prompts">Edit persona</a>
 <a role="menuitem" href="/admin/chats?seller=${slug}">Chats</a>
-<a role="menuitem" href="/admin/sellers/${slug}/lead-manager">Lead Manager (preview)</a>
+<a role="menuitem" href="${leadManagerPath(s.config.slug)}">Lead Manager (preview)</a>
 <form method="post" action="/admin/sellers/${slug}/recrawl"><button role="menuitem" type="submit"${canCrawl ? "" : " disabled"}>Re-crawl</button></form>
 ${s.source === "admin" ? `<form method="post" action="/admin/sellers/${slug}/delete" onsubmit="return confirm('Delete ${esc(s.config.name).replace(/'/g, "\\'")}? Its website and bot stop working. Leads and chats are kept.')"><button role="menuitem" class="danger" type="submit">Delete seller</button></form>` : ""}
 </div></details>`;
@@ -855,17 +918,24 @@ ${DROPZONE_SCRIPT}${MENU_SCRIPT}${VIEWER_SCRIPT}`,
     const flash = q("deleted") ? `<div class="flash ok">✓ ${esc(q("deleted"))} was deleted. Its leads and chats are kept.</div>` : "";
     const by = (f: (s: SellerContext) => boolean) => list.filter(f).length;
     const chip = (key: string, label: string, n: number, dot?: "err" | "warn" | "") =>
-      `<button type="button" class="chip" data-filter="${key}" aria-pressed="${key === "all" ? "true" : "false"}">${dot !== undefined ? `<span class="dot ${dot}" aria-hidden="true"></span>` : ""}<span>${label}</span><span class="n tnum">${n}</span></button>`;
-    const filters = `<div class="filters">
+      `<button type="button" class="chip" data-filter="${key}" aria-pressed="${key === "all" ? "true" : "false"}">${dot ? `<span class="dot ${dot}" aria-hidden="true"></span>` : ""}<span>${label}</span><span class="n tnum">${n}</span></button>`;
+    const failed = by((s) => crawlKey(s) === "failed");
+    const partial = by((s) => crawlKey(s) === "partial");
+    const filters = `<div class="filters sfilters">
   <label class="sr-only" for="seller-filter">Filter sellers by name or slug</label>
-  <div class="search">${icon("search", 20)}<input id="seller-filter" type="search" placeholder="Filter by name or slug"></div>
-  <div class="chips" role="group" aria-label="Filter by status">${chip("all", "All", list.length)}${chip("crawl-failed", "Crawl failed", by((s) => crawlKey(s) === "failed"), "err")}${chip("crawl-partial", "Crawl partial", by((s) => crawlKey(s) === "partial"), "warn")}${chip("no-persona", "No persona", by((s) => personaKey(personaState(s)) === "none"), "")}</div>
+  <div class="search">${icon("search", 16)}<input id="seller-filter" type="search" placeholder="Filter sellers"></div>
+  <div class="chips" role="group" aria-label="Show">${chip("all", "All", list.length)}${chip("stale", "Catalogue over 30 days old ·", by((s) => catalogueAge(s).stale), "warn")}${chip("no-persona", "No brand persona ·", by((s) => personaKey(personaState(s)) !== "custom"))}${failed ? chip("crawl-failed", "Crawl failed ·", failed, "err") : ""}${partial ? chip("crawl-partial", "Crawl partial ·", partial, "warn") : ""}</div>
+  <label class="sr-only" for="seller-sort">Sort sellers</label>
+  <select id="seller-sort" class="ssort"><option value="name">Name A–Z</option><option value="updated">Recently updated</option><option value="products">Most products</option></select>
 </div>`;
-    const table = `<div class="stable"><div class="stable-inner">
-  <div class="stable-head" aria-hidden="true"><span>Seller</span><span>Status</span><span class="r">Leads</span><span class="r">Products</span><span class="r">Categories</span><span>Updated</span><span class="r">Actions</span></div>
-  ${list.map((s) => sellerListRow(s, counts[s.config.slug] ?? 0)).join("")}
-  <p class="empty-filter" hidden>No seller matches that filter.</p>
-</div></div>`;
+    const rows = [...list].sort((a, b) => a.config.name.localeCompare(b.config.name)).map((s) => sellerListRow(s, counts[s.config.slug] ?? 0));
+    const table = `<div class="stable"><table class="stbl">
+  <thead><tr><th scope="col" class="c-seller">Seller</th><th scope="col" class="c-cat">Catalogue</th><th scope="col" class="c-upd">Last updated</th><th scope="col" class="c-top">Top categories</th><th scope="col" class="c-acts">Actions</th></tr></thead>
+  <tbody>${rows.map((r) => r.row).join("")}</tbody>
+</table></div>
+<ul class="scards" aria-label="Sellers">${rows.map((r) => r.card).join("")}</ul>
+<p class="empty-filter" hidden>No seller matches that filter.</p>
+<p class="lbl">A catalogue is marked when its last update is over 30 days old. Re-crawl to refresh products, categories and FAQs.</p>`;
     const jevNote = q("jev") === "saved" ? `<div class="flash ok">✓ Jev product pick saved: <b>${esc(d.jev?.mode() ?? "off")}</b>. It applies from the next chat message.</div>` : "";
     const restoredNote = q("restored") === "1" ? `<div class="flash ok">✓ Restored from the backup. Check the sellers, leads and prompts below; the replaced data is kept on the disk in a <code>.before-restore-…</code> folder.</div>` : "";
     const info = `<div class="info-cards">
@@ -891,11 +961,11 @@ ${DROPZONE_SCRIPT}${MENU_SCRIPT}${VIEWER_SCRIPT}`,
     res.send(
       shell(
         "Sellers",
-        `<div class="page-head"><div><h1>Sellers</h1><p>${plural(list.length, "seller")} · ${plural(totalLeads, "lead")} · one bot per seller, each with its own knowledge base</p></div>
+        `<div class="page-head"><div><h1>Sellers</h1><p>${plural(list.length, "seller")}, each with its own assistant · ${plural(totalLeads, "lead")}. Open one to manage its knowledge base, prompts and keys.</p></div>
 <div class="btn-row"><a class="btn ghost" href="/admin/kb-template.json">${icon("download")} Download JSON template</a><a class="btn primary" href="/admin/sellers/new">${icon("plus")} Add seller</a></div></div>
 ${flash}
 ${tracingNote(d.tracing, !!d.testTracing)}
-${list.length ? `${filters}\n${table}` : `<div class="card empty">No sellers yet. <a href="/admin/sellers/new">Add the first one</a> by uploading its JSON.</div>`}
+${list.length ? `${brandStyles(list)}${filters}\n${table}` : `<div class="card empty">No sellers yet. <a href="/admin/sellers/new">Add the first one</a> by uploading its JSON.</div>`}
 ${restoredNote}
 ${jevNote}
 ${info}
@@ -1238,7 +1308,7 @@ ${DROPZONE_SCRIPT}
     if (!s) return notFound(res);
     const off = String((req.body as Record<string, unknown>)?.price ?? "") === "off";
     db.setSetting(voicePriceSetting(s.config.slug), off ? "off" : "");
-    if ((req.body as Record<string, unknown>)?.back === "lead-manager") return res.redirect(303, `/admin/sellers/${encodeURIComponent(s.config.slug)}/lead-manager/settings?saved=1`);
+    if ((req.body as Record<string, unknown>)?.back === "lead-manager") return res.redirect(303, `${leadManagerPath(s.config.slug)}/settings?saved=1`);
     res.redirect(303, `/admin/sellers/${encodeURIComponent(s.config.slug)}?voice=${off ? "price-off" : "price-on"}#voice`);
   });
 
@@ -1914,7 +1984,7 @@ ${
   }
 
   mountChats(app, { db, sellers, requireAdmin, sameOriginPost, shell: (title, body, active) => shell(title, body, active), fmtIST: (v) => fmtIST(v), sessionLink: (lf) => sessionLink(lf) });
-  mountLeadManager(app, { db, sellers, requireAdmin, shell: (title, body, active) => shell(title, body, active), fmtIST: (v) => fmtIST(v), voiceReady: () => !!config.ELEVENLABS_API_KEY });
+  mountLeadManager(app, { db, sellers, requireAdmin, fmtIST: (v) => fmtIST(v), voiceReady: () => !!config.ELEVENLABS_API_KEY });
 
   app.get("/admin/transcript/:sessionId", requireAdmin, (req, res) => {
     const id = String(req.params.sessionId);

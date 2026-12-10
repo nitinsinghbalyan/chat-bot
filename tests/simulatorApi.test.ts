@@ -174,7 +174,7 @@ describe("simulator API", () => {
     const admin = await (await fetch(`${base}/admin`, { headers: auth })).text();
     expect(admin).not.toContain(key!);
     // The key option is reachable from the seller row itself and jumps to the keys card on the seller page.
-    const betaRow = admin.split('class="srow"').find((part) => part.includes(`id="seller-${BETA}"`))!;
+    const betaRow = admin.split('class="srow"').find((part) => part.includes(`id="seller-${BETA}"`))!.split("</tr>")[0];
     expect(betaRow).toContain(`href="/admin/sellers/${BETA}#keys"`);
     expect(betaRow).toContain(`data-keys="${BETA}"`);
     expect(betaRow).toMatch(/\d+ API keys?/);

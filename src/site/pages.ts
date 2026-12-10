@@ -67,6 +67,7 @@ const CHAT_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" s
 const telHref = (phone: unknown) => `tel:${esc(String(phone).replace(/[^\d+]/g, ""))}`;
 
 const PAGE_SCRIPT = `<script>
+if (/(?:^|;\\s*)sa_admin=1(?:;|$)/.test(document.cookie)) document.querySelectorAll("[data-admin-switch]").forEach(function (n) { n.hidden = false; });
 document.addEventListener("click", function (e) {
   var b = e.target.closest && e.target.closest("[data-chat-open]");
   if (b) {
@@ -92,6 +93,11 @@ document.addEventListener("click", function (e) {
   }
 });
 </script>`;
+
+/** Website | Lead Manager switch: hidden for visitors; the page script shows it in a browser that has opened the admin (sa_admin cookie). */
+function adminSwitch(seller: SellerContext): string {
+  return `<nav class="admin-switch" data-admin-switch hidden aria-label="Admin view"><a href="${base(seller)}/" aria-current="page">Website</a><a href="${base(seller)}/lead-manager">Lead Manager</a></nav>`;
+}
 
 // ---- Catalogue helpers --------------------------------------------------------------------
 
@@ -259,6 +265,7 @@ ${o.before ?? ""}
 ${o.main}
 </main>
 ${footer(seller)}
+${adminSwitch(seller)}
 ${PAGE_SCRIPT}`;
   return layout({
     title: o.title,

@@ -259,3 +259,12 @@ a.card-title:hover { color: var(--brand); }
   .grid:not(.prods):not(.sellers) .card-actions .btn { flex: 1 1 100%; }
   .grid:not(.prods):not(.sellers) .keyspecs { display: none; }
 }
+
+/* Website | Lead Manager switch: shown only in a browser that has opened the admin (sa_admin cookie). Bottom-left; the chat sits bottom-right. */
+.admin-switch { position: fixed; left: 16px; bottom: 16px; z-index: 40; display: inline-flex; padding: 3px; border: 1px solid #e7e5e4; border-radius: 999px; background: #fff; box-shadow: 0 8px 24px -8px rgba(28, 25, 23, 0.25); font: 500 13px Inter, system-ui, sans-serif; }
+.admin-switch[hidden] { display: none; }
+.admin-switch a { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border-radius: 999px; color: #44403c; text-decoration: none; white-space: nowrap; }
+.admin-switch a:hover { background: #f2f1ef; color: #1c1917; }
+.admin-switch a[aria-current="page"] { background: #1c1917; color: #fff; }
+@media (max-width: 760px) { .admin-switch { left: 12px; bottom: 88px; } }
+@media print { .admin-switch { display: none; } }
