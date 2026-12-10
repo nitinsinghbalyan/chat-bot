@@ -10,7 +10,7 @@ import { ChatDb } from "../src/db.js";
 import { validateSellerKb } from "../src/sellerKb.js";
 import { SellerRegistry } from "../src/sellers.js";
 import { SessionStore } from "../src/session.js";
-import { asciiDigits, forSpeech, spokenDigits, voiceSessionId, spokenOptions, voiceAgentSetting } from "../src/voice.js";
+import { asciiDigits, forSpeech, spokenDigits, voiceSessionId, spokenOptions, voiceAgentSetting, voicePriceSetting } from "../src/voice.js";
 
 const fixtures = path.join(__dirname, "fixtures");
 const ALPHA = "alpha-presses";
@@ -228,6 +228,16 @@ describe("the voice channel", () => {
     const body = await chat.json();
     expect(body.reply).not.toContain("4,50,000");
     expect(requests.at(-1).messages.at(-1).content.at(-1).text).not.toContain("4,50,000");
+  });
+
+  it("says no price on a call when the seller turned listed prices off", async () => {
+    db.setSetting(voicePriceSetting(ALPHA), "off");
+    const call = new FakeElevenLabs(completions(), live.key, "sess-voice-000000006");
+    script.push(text("The CNC press brake is listed at ₹ 4,50,000 per piece."));
+    const r = await call.turn("what is the price of the cnc press brake");
+    expect(requests.at(-1).messages.at(-1).content.at(-1).text).not.toContain("4,50,000");
+    expect(r.reply).not.toContain("4,50,000");
+    db.setSetting(voicePriceSetting(ALPHA), "");
   });
 
   it("says a short filler when the first words are slow", async () => {

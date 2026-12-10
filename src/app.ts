@@ -3,7 +3,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { runTurn, type TurnResult } from "./claude.js";
 import { engineSetting, isReplyEngine, runJevTurn, type ReplyEngine } from "./jevEngine.js";
-import { mountVoice, voiceAgentSetting } from "./voice.js";
+import { mountVoice, voiceAgentSetting, voicePriceSetting } from "./voice.js";
 import { buildCommit, config, paths } from "./config.js";
 import { hashBotKey, looksLikeBotKey } from "./botKeys.js";
 import type { CatalogueEntry } from "./crawler.js";
@@ -307,6 +307,7 @@ export function createApp(deps: AppDeps) {
                 sellerInstructions: seller.persona.user,
                 shareMedia: share,
                 saveLead,
+                previousLead: (mobile: string) => db.lastLead(slug, mobile, session.id),
                 logGuardrail,
                 trace: tracing,
                 isqs: seller.uploaded ? isqSourceFor(seller) : null,
@@ -314,7 +315,7 @@ export function createApp(deps: AppDeps) {
                 jev,
               },
               { onText: t.onText ?? (() => {}) },
-              { pageUrl, pageEntry, compare: !!t.test && !t.voice, voice: t.voice },
+              { pageUrl, pageEntry, compare: !!t.test && !t.voice, voice: t.voice, listedPrices: db.getSetting(voicePriceSetting(slug)) !== "off" },
             );
       const chat = addChatUsage(session, result);
       root.update({

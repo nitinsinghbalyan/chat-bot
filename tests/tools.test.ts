@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SessionStore } from "../src/session.js";
-import { describeLeadStatus, executeTool, normalizeMobile, type Lead } from "../src/tools.js";
+import { callbackSlots, describeLeadStatus, estimatePieces, executeTool, normalizeMobile, type Lead } from "../src/tools.js";
 
 function setup() {
   const session = new SessionStore().get("jayshree-machinetools", "test-session-1");
@@ -355,5 +355,68 @@ describe("voice call flow: need first, mobile at the end without an OTP", () => 
   it("is chat-only for save_mobile", () => {
     const { run } = setup();
     expect(run("save_mobile", { mobile: "9876543210" }).isError).toBe(true);
+  });
+});
+
+describe("what the bot notes for the team", () => {
+  const empty = { name: "Ramesh Patel", product: "CNC Press Brake", specs: [], requirements: "", quantity: "", buyer_type: "", firm: "", timeframe: "", city: "", complete: false };
+  function loggedIn(previous?: Parameters<typeof executeTool>[3]["previousLead"]) {
+    const session = new SessionStore().get("jayshree-machinetools", "notes-session");
+    const leads: Lead[] = [];
+    const run = (name: string, input: unknown) => executeTool(session, name, input, { saveLead: (l) => leads.push(l), previousLead: previous });
+    run("send_otp", { mobile: "9876543210" });
+    run("verify_otp", { otp: "12345" });
+    return { session, leads, run };
+  }
+
+  it("keeps use, asks, flags and unanswered questions, adding lists up across saves", () => {
+    const { leads, run } = loggedIn();
+    run("save_lead", { ...empty, application: "Acid plant flooring", buyer_asked: ["discount"], notes: ["Do you export to Nepal?"], language: "hinglish" });
+    run("save_lead", { ...empty, buyer_asked: ["freight", "discount"], notes: [], related_product: "Acid proof mortar" });
+    expect(leads.at(-1)).toMatchObject({ application: "Acid plant flooring", buyerAsked: ["discount", "freight"], notes: ["Do you export to Nepal?"], language: "hinglish", relatedProduct: "Acid proof mortar", flag: "", channel: "" });
+  });
+
+  it("works out pieces for an area, rounded up, with wastage", () => {
+    const { run } = loggedIn();
+    // 100 sq m of 230 x 115 mm bricks: 0.02645 sq m each → 3780.7 → +5% → 3970.
+    const r = run("estimate_quantity", { area: 100, unit: "sqm", piece_length_mm: 230, piece_width_mm: 115, wastage_percent: 5 });
+    expect(r.isError).toBe(false);
+    expect(r.content).toMatch(/^About 3970 pieces \(about 4000\)/);
+    expect(estimatePieces({ area: 1000, unit: "sqft", piece_length_mm: 300, piece_width_mm: 300, wastage_percent: 0 }).pieces).toBe(1033);
+    expect(run("estimate_quantity", { area: 0, unit: "sqm", piece_length_mm: 1, piece_width_mm: 1, wastage_percent: 5 }).isError).toBe(true);
+  });
+
+  it("offers call-back slots after the summary and closes once one is chosen", () => {
+    const { session, leads, run } = loggedIn();
+    run("save_lead", { ...empty, quantity: "2", buyer_type: "Individual", timeframe: "Immediately", city: "Pune", complete: true });
+    expect(session.lead.summarized).toBe(true);
+    expect(describeLeadStatus(session.lead)).toContain("ask when our team should call them");
+    const r = run("save_lead", { ...empty, callback: "Tomorrow 11 AM" });
+    expect(r.content).toContain("Tomorrow 11 AM");
+    expect(r.content).not.toContain("complete set to true");
+    expect(leads.at(-1)).toMatchObject({ callback: "Tomorrow 11 AM" });
+    expect(run("save_lead", { ...empty, quantity: "2", buyer_type: "Individual", timeframe: "Immediately", city: "Pune", complete: true }).ui?.summary?.rows).toContainEqual({ label: "Call back", value: "Tomorrow 11 AM" });
+  });
+
+  it("builds IST slots from now: the next two of 11 AM and 4 PM an hour away, no Sundays", () => {
+    // Wed 10 Dec 2026, 09:00 IST.
+    expect(callbackSlots(new Date("2026-12-10T03:30:00Z"))).toEqual(["Today 11 AM", "Today 4 PM", "Other time"]);
+    // Wed 15:30 IST: 4 PM is under an hour away.
+    expect(callbackSlots(new Date("2026-12-10T10:00:00Z"))).toEqual(["Tomorrow 11 AM", "Tomorrow 4 PM", "Other time"]);
+    // Sat 18:00 IST: Sunday is skipped.
+    expect(callbackSlots(new Date("2026-12-12T12:30:00Z"))).toEqual(["Mon 11 AM", "Mon 4 PM", "Other time"]);
+  });
+
+  it("recognises a returning buyer after the OTP", () => {
+    const { session } = loggedIn((m) => (m === "9876543210" ? { createdAt: "2026-11-02T10:00:00Z", name: "Ramesh", product: "Acid proof bricks", quantity: "5000 pieces" } : null));
+    expect(describeLeadStatus(session.lead)).toContain("Returning buyer: their last enquiry (2026-11-02, as Ramesh) was for Acid proof bricks, 5000 pieces");
+  });
+
+  it("shows use, related product and call-back on the summary card", () => {
+    const { run } = loggedIn();
+    run("save_lead", { ...empty, application: "Dairy", related_product: "Mortar", callback: "Today 4 PM" });
+    const r = run("save_lead", { ...empty, quantity: "1", buyer_type: "Individual", timeframe: "Immediately", city: "Pune", complete: true });
+    const labels = r.ui!.summary!.rows.map((x) => x.label);
+    expect(labels).toEqual(expect.arrayContaining(["Use", "Also interested in", "Call back"]));
   });
 });

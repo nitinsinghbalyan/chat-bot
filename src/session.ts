@@ -17,6 +17,19 @@ export interface EnquiryDetails {
   city?: string;
   /** The spec answers and other notes as the lead's requirements text, as last saved. */
   requirements?: string;
+  application?: string;
+  relatedProduct?: string;
+  /** When the buyer wants the team to call (a slot chip or their words). */
+  callback?: string;
+  language?: string;
+  /** What the buyer asked for that only the team can answer (discount, freight, …); adds up across saves. */
+  buyerAsked?: string[];
+  /** "job_seeker", "spam" or "cannot_supply" when it isn't a real enquiry. */
+  flag?: string;
+  /** Questions the bot couldn't answer; adds up across saves. */
+  notes?: string[];
+  /** One or two sentences for the team, written with the summary. */
+  callSummary?: string;
 }
 
 export interface LeadState {
@@ -49,6 +62,8 @@ export interface LeadState {
   channel?: "voice";
   /** True when the mobile was taken on a call without an OTP (the lead shows it as not verified). */
   mobileUnverified?: boolean;
+  /** This seller's last enquiry from the same mobile (another chat), for a "welcome back". */
+  returning?: { date: string; name: string; product: string; quantity: string };
   // ---- Jev reply engine (src/jevEngine.ts) ----
   /** What the bot asked last, so the next message is read as its answer. */
   pendingStep?: PendingStep;

@@ -186,4 +186,21 @@ describe("seller prompts", () => {
     expect(db.listLeads()).toHaveLength(1);
     expect(db.listLeads()[0]).toMatchObject({ name: "Ramesh", product: "CNC Press Brake", requirements: "CNC, 3 m", city: "Rajkot" });
   });
+
+  it("stores what the bot noted on a lead, finds a returning buyer and lists unanswered questions", () => {
+    const db = new ChatDb(":memory:");
+    const base = { seller: "alpha", mobile: "9876543210", name: "Ramesh", product: "Acid proof bricks", requirements: "", quantity: "5000 pieces", city: "Vapi" };
+    db.insertLead({ ...base, createdAt: "2026-11-02T10:00:00.000Z", sessionId: "alpha:old", application: "Acid plant", buyerAsked: ["discount", "freight"], notes: ["Do you export?", "ISO certified?"], callback: "Tomorrow 11 AM", channel: "voice", mobileVerified: false, callSummary: "Needs bricks." });
+    db.insertLead({ ...base, createdAt: "2026-11-03T10:00:00.000Z", sessionId: "alpha:spam", product: "Job", flag: "job_seeker" });
+    db.insertLead({ ...base, createdAt: "2026-11-04T10:00:00.000Z", sessionId: "alpha:test", product: "Test", test: true });
+    expect(db.listLeads(10, "alpha").find((l) => l.sessionId === "alpha:old")).toMatchObject({ application: "Acid plant", buyerAsked: ["discount", "freight"], notes: ["Do you export?", "ISO certified?"], callback: "Tomorrow 11 AM", channel: "voice", mobileVerified: false, callSummary: "Needs bricks." });
+    // The last real enquiry from that mobile in another chat (flagged and test leads don't count).
+    expect(db.lastLead("alpha", "9876543210", "alpha:new")).toEqual({ createdAt: "2026-11-02T10:00:00.000Z", name: "Ramesh", product: "Acid proof bricks", quantity: "5000 pieces" });
+    expect(db.lastLead("alpha", "9876543210", "alpha:old")).toBeNull();
+    expect(db.lastLead("beta", "9876543210", "alpha:new")).toBeNull();
+    // An update keeps the notes and changes the callback.
+    db.updateLead("alpha", "alpha:old", { product: "Acid proof bricks", requirements: "", quantity: "6000 pieces", city: "Vapi", callback: "Today 4 PM", notes: ["Do you export?", "ISO certified?"] });
+    expect(db.listLeads(10, "alpha").find((l) => l.sessionId === "alpha:old")).toMatchObject({ quantity: "6000 pieces", callback: "Today 4 PM", notes: ["Do you export?", "ISO certified?"] });
+    expect(db.unansweredQuestions("alpha").map((q) => q.question)).toEqual(["Do you export?", "ISO certified?"]);
+  });
 });
