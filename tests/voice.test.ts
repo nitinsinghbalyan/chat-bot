@@ -10,7 +10,7 @@ import { ChatDb } from "../src/db.js";
 import { validateSellerKb } from "../src/sellerKb.js";
 import { SellerRegistry } from "../src/sellers.js";
 import { SessionStore } from "../src/session.js";
-import { asciiDigits, forSpeech, nudge, soundsHindi, spokenDigits, voiceSessionId, spokenOptions, voiceAgentSetting, voicePriceSetting } from "../src/voice.js";
+import { asciiDigits, carriedChips, forSpeech, hasWords, nudge, soundsHindi, spokenDigits, voiceSessionId, spokenOptions, voiceAgentSetting, voicePriceSetting } from "../src/voice.js";
 
 const fixtures = path.join(__dirname, "fixtures");
 const ALPHA = "alpha-presses";
@@ -116,6 +116,22 @@ describe("voice helpers", () => {
     expect(nudge("Theek hai. Kitne pieces chahiye?", true)).toBe("Ji, boliye. Kitne pieces chahiye?");
     expect(nudge("Thank you.", false)).toBe("I'm still here. Please go ahead.");
     expect(nudge("", true)).toBe("Ji, boliye.");
+  });
+  it("treats a silent turn (\"...\") as no words", () => {
+    expect(hasWords("...")).toBe(false);
+    expect(hasWords("…")).toBe(false);
+    expect(hasWords(" - ")).toBe(false);
+    expect(hasWords("3 m")).toBe(true);
+    expect(hasWords("हाँ")).toBe(true);
+  });
+  it("keeps the buttons when the bot asks the same question again after a side question", () => {
+    const prev = { reply: "Ji. Kaunsi bending length chahiye?", chips: ["2.5 m", "3 m", "4 m"] };
+    expect(carriedChips(prev, "delivery Delhi mein hogi?", "Haan, hamari team delivery arrange karti hai. Kaunsi bending length chahiye?")).toEqual(["2.5 m", "3 m", "4 m"]);
+    // Answered (a button's words said): the next question gets its own buttons, not these.
+    expect(carriedChips(prev, "3 m chahiye", "Theek hai. Kaunsi bending length chahiye?")).toEqual([]);
+    // A different question: none.
+    expect(carriedChips(prev, "pata nahi", "Koi baat nahi. Kitne pieces chahiye?")).toEqual([]);
+    expect(carriedChips(undefined, "x", "Kaunsi bending length chahiye?")).toEqual([]);
   });
   it("makes replies speakable and reads the buttons out", () => {
     expect(forSpeech("OTP sent to xxxxxx3210. **Please** say it.")).toBe("OTP sent to the number ending 3210. Please say it.");
@@ -332,6 +348,21 @@ describe("the voice channel", () => {
     expect(r.reply).toBe("I'm still here. Which press brake do you need?");
     expect(r.reply).not.toContain("Namaste");
     expect(requests.length).toBe(before);
+    // A silence written as "..." is no answer either: the same question again, no model call.
+    call.messages.push({ role: "user", content: "..." });
+    const dots = await call.turn(undefined);
+    expect(dots.reply).toBe("I'm still here. Which press brake do you need?");
+    expect(requests.length).toBe(before);
+    // The turn's buttons are still the open question's, and say which words they answered.
+    const ui = (await (await fetch(`${base}/api/voice/${ALPHA}/ui?sessionId=sess-voice-0000000silent`)).json()).ui;
+    expect(ui.chips).toEqual(["CNC press brake", "NC press brake"]);
+    expect(ui.heard).toBe("I need a press brake");
+    // A side question, then the same question again without buttons: the buttons stay.
+    script.push(text("Yes, our team arranges delivery. Which press brake do you need?"));
+    await call.turn("do you deliver to Delhi");
+    const side = (await (await fetch(`${base}/api/voice/${ALPHA}/ui?sessionId=sess-voice-0000000silent`)).json()).ui;
+    expect(side.chips).toEqual(["CNC press brake", "NC press brake"]);
+    expect(side.heard).toBe("do you deliver to Delhi");
     // Right at the start (no words from anyone yet), it is the opening.
     expect((await new FakeElevenLabs(completions(), live.key, "sess-voice-000000opening").turn()).reply).toContain("Namaste! I'm the AI assistant for Alpha Presses");
   });
