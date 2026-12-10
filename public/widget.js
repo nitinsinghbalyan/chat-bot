@@ -81,7 +81,7 @@
   document.body.appendChild(host);
   var root = host.attachShadow({ mode: "open" });
 
-  var ICON = { mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>', send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></svg>', hang: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.7 13.3a16 16 0 0 0 3.4 2.6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.4 19.4 0 0 1-3.3-2.7m-2.8-3.6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9"/><path d="M22 2 2 22"/></svg>' };
+  var ICON = { mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>', send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></svg>', micOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 9.3V6a3 3 0 0 0-5.7-1.3"/><path d="M9 9v2a3 3 0 0 0 5.1 2.1"/><path d="M17 16.9A7 7 0 0 1 5 11"/><path d="M19 11a7 7 0 0 1-.3 2"/><path d="M12 18v3"/><path d="M3 3l18 18"/></svg>', chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8"/><path d="M8 13h5"/></svg>', down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>', hang: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.7 13.3a16 16 0 0 0 3.4 2.6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.4 19.4 0 0 1-3.3-2.7m-2.8-3.6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9"/><path d="M22 2 2 22"/></svg>' };
   root.innerHTML =
     "<style>" +
     ":host{all:initial}" +
@@ -155,6 +155,30 @@
     ".lb img{max-width:100%;max-height:calc(100vh - 130px);object-fit:contain;border-radius:8px;background:#fff}" +
     ".lb iframe,.lb video{width:100%;aspect-ratio:16/9;max-height:calc(100vh - 130px);border:0;border-radius:8px;background:#000}" +
     ".lb .lbt{color:#fff;font-size:14px;text-align:center}.lb .lbt a{color:#fff}" +
+    // The voice screen on a call (like a voice assistant app): one warm orb for every seller, the chat keeps filling behind it.
+    ".cbar button.voice{background:#fff4ec;border-color:#f6cdb5;color:#9a3412}" +
+    ".vs{position:absolute;inset:0;z-index:5;background:#faf8f5;color:#1c1917;display:flex;flex-direction:column}.vs[hidden]{display:none}" +
+    ".vs .vtop{display:flex;align-items:center;gap:10px;padding:14px 10px 0 16px}" +
+    ".vs .vav{flex:none;width:30px;height:30px;border-radius:9px;background:#1c1917;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:11px}" +
+    ".vs .vname{flex:1;min-width:0;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+    ".vs .vtime{font-size:12.5px;color:#78716c;font-variant-numeric:tabular-nums}" +
+    ".vs .vmin{flex:none;width:36px;height:36px;border:0;background:transparent;border-radius:10px;cursor:pointer;color:#57534e;display:flex;align-items:center;justify-content:center}.vs .vmin:hover{background:#efebe6}.vs .vmin svg{width:20px;height:20px}" +
+    ".vs .vmid{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:8px 20px}" +
+    ".orb{--s:1;--g:0;flex:none;width:168px;height:168px;margin:22px 0;border-radius:50%;position:relative;transform:scale(var(--s));transition:transform .09s linear,filter .5s,opacity .5s;background:radial-gradient(circle at 34% 30%,#ffe3d1 0%,#f8a77c 36%,#ea7650 66%,#d65a3b 100%);box-shadow:0 0 calc(36px + 64px * var(--g)) rgba(234,118,80,calc(.22 + .45 * var(--g)))}" +
+    ".orb::after{content:'';position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 0deg,rgba(255,255,255,0) 0deg,rgba(255,255,255,.55) 70deg,rgba(255,255,255,0) 150deg);opacity:0;transition:opacity .4s}" +
+    ".orb.connecting{filter:saturate(.55);animation:breathe 2.2s ease-in-out infinite}.orb.thinking::after{opacity:1;animation:spin 1.4s linear infinite}.orb.muted{filter:grayscale(1);opacity:.7}" +
+    "@keyframes breathe{0%,100%{opacity:.55}50%{opacity:1}}@keyframes spin{to{transform:rotate(360deg)}}" +
+    ".vs .vst{font-size:15px;font-weight:600;color:#44403c}" +
+    ".vs .vcap{min-height:66px;max-width:320px;text-align:center;font-size:15px;line-height:1.45;color:#1c1917;overflow-wrap:anywhere}.vs .vcap.me{color:#8a817a}" +
+    ".vs .vpills{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;max-width:330px;min-height:32px}" +
+    ".vs .vpill{min-height:32px;border:1px solid #e2d9cf;background:#fff;border-radius:999px;padding:5px 12px;font:inherit;font-size:12.5px;font-weight:500;cursor:pointer;color:#1c1917;text-align:left}.vs .vpill:hover{border-color:#ea7650}" +
+    ".vs .vpill.info{background:#fff4ec;border-color:#f6cdb5;color:#9a3412}" +
+    ".vs .vbot{display:flex;justify-content:center;gap:26px;padding:12px 16px 22px}" +
+    ".vs .vctl{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:11.5px;color:#57534e}" +
+    ".vs .vbtn{position:relative;width:56px;height:56px;border-radius:50%;border:0;cursor:pointer;background:#efebe6;color:#1c1917;display:flex;align-items:center;justify-content:center}.vs .vbtn:hover{background:#e6dfd7}.vs .vbtn svg{width:22px;height:22px}" +
+    ".vs .vbtn.end{background:#d93b3b;color:#fff}.vs .vbtn.end:hover{background:#c22f2f}.vs .vbtn[aria-pressed=true]{background:#1c1917;color:#fff}" +
+    ".vs .vbtn .nd{position:absolute;top:5px;right:5px;width:11px;height:11px;border-radius:50%;background:#ea7650;border:2px solid #faf8f5}.vs .vbtn .nd[hidden]{display:none}" +
+    "@media (prefers-reduced-motion:reduce){.orb{transform:none!important;transition:none}.orb.connecting,.orb.thinking::after{animation:none}}" +
     "@media (max-width:480px){.panel,:host([data-pos=left]) .panel{left:0;right:0;top:0;bottom:0;width:100vw;max-width:100vw;height:100%;max-height:100%;border-radius:0;border:0}.bubble{right:16px;bottom:16px}:host([data-pos=left]) .bubble{left:16px}}" +
     "</style>" +
     '<button class="bubble" aria-label="Chat with us" aria-expanded="false" hidden><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span><span class="bl">Ask our AI assistant</span></button>' +
@@ -164,10 +188,17 @@
     '<button type="button" class="new" aria-label="Start a new chat" title="New chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>' +
     '<button type="button" class="x" aria-label="Close chat" title="Close">×</button></div>' +
     '<div class="notice"></div>' +
-    '<div class="cbar" role="status" hidden><span class="dot"></span><span class="st"></span><button type="button" class="mute" aria-pressed="false">Mute</button><button type="button" class="end">End call</button></div>' +
+    '<div class="cbar" role="status" hidden><span class="dot"></span><span class="st"></span><button type="button" class="voice">Voice</button><button type="button" class="mute" aria-pressed="false">Mute</button><button type="button" class="end">End call</button></div>' +
     '<div class="log" role="log" aria-live="polite"></div>' +
     '<div class="hint" hidden></div>' +
     '<form><input aria-label="Type your message" autocomplete="off" maxlength="1000"/><button type="submit" class="go" aria-label="Send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></svg></button></form>' +
+    '<div class="vs" role="dialog" aria-label="Voice call" hidden>' +
+    '<div class="vtop"><span class="vav" aria-hidden="true"></span><span class="vname"></span><span class="vtime" aria-label="Call time">0:00</span><button type="button" class="vmin" aria-label="Show the chat" title="Show the chat">' + ICON.down + "</button></div>" +
+    '<div class="vmid"><div class="orb connecting" aria-hidden="true"></div><div class="vst" aria-live="polite">Connecting…</div><div class="vcap"></div><div class="vpills" role="group" aria-label="Replies and shared items"></div></div>' +
+    '<div class="vbot"><div class="vctl"><button type="button" class="vbtn vmute" aria-pressed="false" aria-label="Mute">' + ICON.mic + '</button><span class="vml">Mute</span></div>' +
+    '<div class="vctl"><button type="button" class="vbtn end vend" aria-label="End call">' + ICON.hang + "</button><span>End</span></div>" +
+    '<div class="vctl"><button type="button" class="vbtn vchat" aria-label="Show the chat">' + ICON.chat + '<span class="nd" hidden></span></button><span>Chat</span></div></div>' +
+    "</div>" +
     "</section>" +
     '<div class="lb" role="dialog" aria-label="Media viewer"><button type="button" class="lbx" aria-label="Close">×</button><div class="lbc"></div></div>';
 
@@ -188,6 +219,16 @@
   var cbarStatus = root.querySelector(".cbar .st");
   var muteBtn = root.querySelector(".cbar .mute");
   var endBtn = root.querySelector(".cbar .end");
+  var voiceBtn = root.querySelector(".cbar .voice");
+  var stageEl = root.querySelector(".vs");
+  var orbEl = root.querySelector(".orb");
+  var stageStatus = root.querySelector(".vs .vst");
+  var stageCap = root.querySelector(".vs .vcap");
+  var stagePillsEl = root.querySelector(".vs .vpills");
+  var stageTime = root.querySelector(".vs .vtime");
+  var stageMute = root.querySelector(".vs .vmute");
+  var stageMuteLabel = root.querySelector(".vs .vml");
+  var stageDot = root.querySelector(".vs .vchat .nd");
   var lightbox = root.querySelector(".lb");
   var lightboxBody = root.querySelector(".lbc");
 
@@ -729,6 +770,13 @@
     newBtn.disabled = true;
     muteBtn.textContent = "Mute";
     setCallUi("Starting the call…", false);
+    stageCap.textContent = "";
+    stageCap.className = "vcap";
+    stagePillsEl.innerHTML = "";
+    stageTime.textContent = "0:00";
+    syncMute();
+    setStage("connecting");
+    showStage();
     setAskFor(null);
     updateGo();
     addNote("Voice call started");
@@ -755,6 +803,8 @@
             onConnect: function () {
               if (call !== me) return;
               setCallUi("On the call · listening", true);
+              setStage("listening");
+              startClock();
               me.poll = setInterval(function () {
                 refreshCall(me);
               }, 1200);
@@ -771,7 +821,22 @@
               if (!me.ended) addNote(typeof msg === "string" ? msg : "Something went wrong with the call.");
             },
             onModeChange: function (m) {
-              if (call === me && me.conv) setCallUi(m && m.mode === "speaking" ? "On the call · speaking" : "On the call · listening", true);
+              if (call !== me) return;
+              var speaking = !!(m && m.mode === "speaking");
+              if (me.conv) setCallUi(speaking ? "On the call · speaking" : "On the call · listening", true);
+              if (speaking && stage.mode !== "speaking") captionAgentStart();
+              if (!speaking && stage.mode === "speaking") captionFinish();
+              // Listening after the agent spoke (or on connect); "thinking" lasts from the buyer's words until it speaks.
+              if (speaking) setStage("speaking");
+              else if (stage.mode !== "thinking") setStage("listening");
+            },
+            onAudioAlignmentPlayback: function (p) {
+              if (call === me) captionAligned(p && p.alignment);
+            },
+            onInterruption: function () {
+              if (call !== me) return;
+              captionFinish();
+              setStage("listening");
             },
             onMessage: function (p) {
               if (me.ended || !p || !p.message) return;
@@ -794,6 +859,175 @@
       });
   }
 
+
+  // ---- the voice screen: an orb that follows the voices, one status word, the words as a caption ----
+  // The thread behind it keeps filling as the call goes (addMsg, addCards, addSummary, addChips).
+  var stage = { mode: "connecting", vol: 0, raf: 0, clock: 0, startedAt: 0, capTimer: 0, capTimeouts: [], capText: "", capWords: null, capStartedAt: 0, aligned: false, think: 0 };
+  var STAGE_WORD = { connecting: "Connecting…", listening: "Listening", thinking: "Thinking…", speaking: "Speaking" };
+
+  function stageShown() {
+    return !!call && !stageEl.hidden;
+  }
+  function showStage() {
+    if (!call) return;
+    var c = configs[call.slug];
+    root.querySelector(".vs .vname").textContent = c ? c.name : "";
+    root.querySelector(".vs .vav").textContent = c ? initials(c.name) : "";
+    stageEl.hidden = false;
+    stageDot.hidden = true;
+    startOrb();
+    root.querySelector(".vs .vend").focus();
+  }
+  /** Shows the chat thread (the call goes on; the bar's Voice button comes back here). */
+  function hideStage(scrollTo) {
+    stageEl.hidden = true;
+    stopOrb();
+    if (scrollTo) scrollTo.scrollIntoView({ block: "start" });
+    else log.scrollTop = log.scrollHeight;
+    if (call) input.focus();
+  }
+  function setStage(mode) {
+    if (mode) stage.mode = mode;
+    var muted = !!(call && call.muted);
+    orbEl.className = "orb " + stage.mode + (muted ? " muted" : "");
+    stageStatus.textContent = muted && stage.mode !== "speaking" && stage.mode !== "connecting" ? "Muted" : STAGE_WORD[stage.mode];
+  }
+  /** The orb follows the buyer's voice while listening and the agent's while speaking (the SDK's levels, eased). */
+  function orbFrame() {
+    stage.raf = 0;
+    if (!stageShown()) return;
+    var v = 0;
+    try {
+      var conv = call.conv;
+      if (conv && stage.mode === "speaking") v = conv.getOutputVolume();
+      else if (conv && stage.mode === "listening" && !call.muted) v = conv.getInputVolume();
+    } catch (e) {}
+    v = Math.min(1, Math.max(0, (Number(v) || 0) * 2.4));
+    stage.vol += (v - stage.vol) * (v > stage.vol ? 0.35 : 0.12);
+    orbEl.style.setProperty("--s", (1 + stage.vol * 0.26).toFixed(3));
+    orbEl.style.setProperty("--g", stage.vol.toFixed(3));
+    stage.raf = requestAnimationFrame(orbFrame);
+  }
+  function startOrb() {
+    if (!stage.raf) stage.raf = requestAnimationFrame(orbFrame);
+  }
+  function stopOrb() {
+    if (stage.raf) cancelAnimationFrame(stage.raf);
+    stage.raf = 0;
+    stage.vol = 0;
+    orbEl.style.setProperty("--s", "1");
+    orbEl.style.setProperty("--g", "0");
+  }
+  function startClock() {
+    stage.startedAt = Date.now();
+    clearInterval(stage.clock);
+    var tick = function () {
+      var t = Math.floor((Date.now() - stage.startedAt) / 1000);
+      stageTime.textContent = Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0");
+    };
+    tick();
+    stage.clock = setInterval(tick, 1000);
+  }
+  /** The newest words only: about the last three lines. */
+  function capTail(text) {
+    if (text.length <= 150) return text;
+    var cut = text.slice(text.length - 150);
+    var sp = cut.indexOf(" ");
+    return "…" + (sp > 0 ? cut.slice(sp + 1) : cut);
+  }
+  function clearCaption() {
+    clearInterval(stage.capTimer);
+    stage.capTimeouts.forEach(clearTimeout);
+    stage.capTimeouts = [];
+    stage.capTimer = 0;
+    stage.capWords = null;
+  }
+  /** The buyer's words, shown in grey until the agent answers. */
+  function captionMe(text) {
+    clearCaption();
+    stageCap.className = "vcap me";
+    stageCap.textContent = capTail(text);
+  }
+  /** A new agent reply starts: its words appear as they are spoken. */
+  function captionAgentStart() {
+    // The reply's text can arrive just before its audio starts: keep that reveal going.
+    if (stage.capWords && Date.now() - stage.capStartedAt < 2500) return;
+    clearCaption();
+    stage.capText = "";
+    stage.aligned = false;
+    stageCap.className = "vcap";
+    stageCap.textContent = "";
+  }
+  /** The agent's reply text (onMessage): revealed at a speaking pace unless the audio's own timings come. */
+  function captionAgent(text) {
+    if (stage.aligned) return;
+    clearCaption();
+    stageCap.className = "vcap";
+    var words = String(text).split(/\s+/).filter(Boolean);
+    var n = 0;
+    stage.capWords = words;
+    stage.capStartedAt = Date.now();
+    var tick = function () {
+      n = Math.min(words.length, n + 1);
+      stageCap.textContent = capTail(words.slice(0, n).join(" "));
+      if (n >= words.length) clearCaption();
+    };
+    tick();
+    stage.capTimer = setInterval(tick, 320);
+  }
+  /** Each audio chunk as it starts playing: its characters at their own times (not sent on WebRTC). */
+  function captionAligned(a) {
+    if (!a || !a.chars || !a.chars.length) return;
+    if (!stage.aligned) {
+      clearCaption();
+      stage.aligned = true;
+      stage.capText = "";
+    }
+    stageCap.className = "vcap";
+    a.chars.forEach(function (ch, i) {
+      stage.capTimeouts.push(
+        setTimeout(function () {
+          stage.capText += ch;
+          stageCap.textContent = capTail(stage.capText);
+        }, Math.max(0, (a.char_start_times_ms && a.char_start_times_ms[i]) || 0)),
+      );
+    });
+  }
+  /** The reply finished or was cut off: show the rest at once. */
+  function captionFinish() {
+    if (stage.capWords) stageCap.textContent = capTail(stage.capWords.join(" "));
+    if (!stage.aligned) clearCaption();
+  }
+  /** This turn's buttons (tap to answer) and what landed in the chat (cards, summary): a tap opens it there. */
+  function stagePills(ui, where) {
+    stagePillsEl.innerHTML = "";
+    (ui.chips || []).forEach(function (label) {
+      var b = el("button", "vpill", label);
+      b.type = "button";
+      b.onclick = function () {
+        stagePillsEl.innerHTML = "";
+        send(label, label);
+      };
+      stagePillsEl.appendChild(b);
+    });
+    var info = function (text, target) {
+      var b = el("button", "vpill info", text);
+      b.type = "button";
+      b.onclick = function () {
+        hideStage(target);
+      };
+      stagePillsEl.appendChild(b);
+    };
+    var cards = ui.cards || [];
+    if (cards.length) {
+      var docs = cards.filter(function (c) { return c.type === "document"; }).length;
+      var what = docs === cards.length ? (cards.length === 1 ? cards[0].title || "1 document" : cards.length + " documents") : cards.length === 1 ? "1 item" : cards.length + " items";
+      info(what + " shared · View", where.cards);
+    }
+    if (ui.summary) info("Your enquiry summary · View", where.summary);
+    if ((cards.length || ui.summary || (ui.chips && ui.chips.length)) && !stageEl.hidden) stageDot.hidden = false;
+  }
+
   /** The buyer's words, heard on the call (or typed or tapped during it). */
   function heard(me, text, tapped, typed) {
     if (current !== me.slug) return;
@@ -807,6 +1041,14 @@
     me.pending = null;
     me.skipAgentUntil = 0;
     persist();
+    stagePillsEl.innerHTML = "";
+    captionMe(text);
+    setStage("thinking");
+    // If no reply comes (a dropped turn), back to listening.
+    clearTimeout(stage.think);
+    stage.think = setTimeout(function () {
+      if (call === me && stage.mode === "thinking") setStage("listening");
+    }, 15000);
   }
   function callSay(text, tapped) {
     try {
@@ -821,6 +1063,7 @@
   /** What the agent said, as the call transcribed it: shown at once, replaced by the written reply when its turn's details arrive. */
   function agentSaid(me, text) {
     if (current !== me.slug) return;
+    if (call === me) captionAgent(text);
     if (me.skipAgentUntil && Date.now() < me.skipAgentUntil) {
       // This turn's written reply is already in the thread.
       me.skipAgentUntil = 0;
@@ -862,14 +1105,20 @@
       me.skipAgentUntil = Date.now() + 10000;
     }
     retireChips("", null);
+    var where = {};
     if (ui.cards && ui.cards.length) {
       entry.cards = ui.cards;
+      var n0 = log.children.length;
       addCards(ui.cards);
+      where.cards = log.children.length > n0 ? log.children[n0] : null;
     }
     if (ui.summary) {
       entry.summary = ui.summary;
+      var before = log.children.length;
       addSummary(ui.summary);
+      where.summary = log.children.length > before ? log.children[before] : null;
     }
+    stagePills(ui, where);
     var chips = ui.chips && ui.chips.length ? ui.chips : null;
     if (chips) {
       entry.chips = chips;
@@ -890,6 +1139,10 @@
     me.ended = true;
     if (me.poll) clearInterval(me.poll);
     if (call === me) call = null;
+    clearInterval(stage.clock);
+    clearCaption();
+    stagePillsEl.innerHTML = "";
+    if (!stageEl.hidden) hideStage();
     cbar.hidden = true;
     noticeEl.hidden = false;
     waveEl.hidden = true;
@@ -907,16 +1160,36 @@
       }, 2500);
     }
   }
-  muteBtn.addEventListener("click", function () {
+  /** The mute state on both the call bar and the voice screen. */
+  function syncMute() {
+    var m = !!(call && call.muted);
+    muteBtn.textContent = m ? "Unmute" : "Mute";
+    muteBtn.setAttribute("aria-pressed", m ? "true" : "false");
+    stageMute.setAttribute("aria-pressed", m ? "true" : "false");
+    stageMute.setAttribute("aria-label", m ? "Unmute" : "Mute");
+    stageMute.innerHTML = m ? ICON.micOff : ICON.mic;
+    stageMuteLabel.textContent = m ? "Unmute" : "Mute";
+    setStage();
+  }
+  function toggleMute() {
     if (!call || !call.conv) return;
     call.muted = !call.muted;
     try {
       call.conv.setMicMuted(call.muted);
     } catch (e) {}
-    muteBtn.textContent = call.muted ? "Unmute" : "Mute";
-    muteBtn.setAttribute("aria-pressed", call.muted ? "true" : "false");
-  });
+    syncMute();
+  }
+  muteBtn.addEventListener("click", toggleMute);
+  stageMute.addEventListener("click", toggleMute);
   endBtn.addEventListener("click", endCall);
+  root.querySelector(".vs .vend").addEventListener("click", endCall);
+  root.querySelector(".vs .vmin").addEventListener("click", function () {
+    hideStage();
+  });
+  root.querySelector(".vs .vchat").addEventListener("click", function () {
+    hideStage();
+  });
+  voiceBtn.addEventListener("click", showStage);
 
   /** Starts a fresh conversation: new session id, empty history. The old chat stays on the server for the team. */
   function reset(ask) {
@@ -940,6 +1213,7 @@
   });
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape" && lightbox.classList.contains("open")) closeLightbox();
+    else if (e.key === "Escape" && stageShown()) hideStage();
   });
   form.addEventListener("submit", function (e) {
     e.preventDefault();

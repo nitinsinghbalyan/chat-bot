@@ -16,6 +16,13 @@ Code: `src/voice.ts` (endpoints), `public/widget.js` (the mic button, call bar a
    - If ElevenLabs asks again for words already answered, the same reply is replayed and nothing runs twice.
 4. **In the chat thread**, the widget adds the buyer's words (tagged **Voice**) and the bot's reply as they are spoken (from the SDK's transcript), then, from `GET /api/voice/<slug>/ui`, swaps in the reply as written and adds that turn's reply buttons, product, photo, video and brochure cards and the summary card. The buttons are also read out ("You can say NC or CNC."). A tapped button or a typed message is sent through the call as the buyer's answer. While the call is on, a green call bar (Mute, End call) replaces the notice under the header, and the round button beside the message box ends the call.
    - Media: when the buyer asks to see photos, a video or a brochure, the bot calls `share_media` as in chat and says it has shared them in the chat; it never reads out a link.
+5. **The voice screen** (Dec 10) opens over the chat when the call starts: on desktop it fills the chat panel, on a phone the whole screen. It holds:
+   - the seller's name, a call timer and a chevron that shows the chat;
+   - a warm orb, the same for every seller, that grows with the buyer's voice while listening and with the agent's voice while speaking (`getInputVolume` / `getOutputVolume`); it is dim while connecting, shimmers while thinking and goes grey when muted;
+   - one status word (Connecting…, Listening, Thinking…, Speaking, Muted) and a live caption: the buyer's last words in grey, then the agent's words as they are spoken (`onAudioAlignmentPlayback`, else a paced reveal of the transcript);
+   - that turn's reply buttons as tappable pills (a tap is the buyer's answer, as in the chat), and one pill for cards or the summary ("2 items shared · View") that opens the chat at them;
+   - Mute, End and Chat buttons; Chat gets a dot when something new landed in the thread.
+   The chat thread keeps filling behind the screen all the time. Chat, the chevron or `Esc` show it; the **Voice** button on the green call bar goes back. Ending the call closes the screen and the thread says "Call ended". With reduced motion the orb doesn't move.
 
 Every call is in `/admin/chats` under **Voice call**, and in Langfuse with the tag `voice`.
 
