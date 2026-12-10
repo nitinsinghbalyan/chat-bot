@@ -13,6 +13,8 @@
  *   lead and knowledge, and its turns show in the chat thread.
  * - `GET /api/voice/:slug/ui`: the latest turn's written reply, buttons, cards and summary, which the
  *   widget puts in the chat thread (a tapped button is sent back through the call as the buyer's answer).
+ *   With `after=<seq>` it waits (up to 15 s) for a newer one: the buttons show the moment they are spoken.
+ * - `POST /api/voice/:slug/ended`: the call's ElevenLabs conversation id; its per-turn timings are logged.
  */
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
@@ -34,6 +36,10 @@ export const VOICE_MODEL_ID = "seller-bot";
 /** What the chat widget adds to the thread for the call's latest turn. */
 export interface VoiceUi {
   turn: number;
+  /** Grows with every update: turn × 2, plus 1 once the turn is complete (the first update comes with its buttons). */
+  seq: number;
+  /** The turn is still running: the reply so far and its buttons; cards and the summary come with the complete one. */
+  partial?: boolean;
   /** The reply as written (the call heard it spoken, with the options read out). */
   reply: string;
   chips: string[];
@@ -61,7 +67,7 @@ type ChatTurn = (
   seller: SellerContext,
   sessionId: string,
   text: string,
-  t: { redacted: unknown; onText?: (text: string) => void; test?: boolean; voice?: boolean },
+  t: { redacted: unknown; onText?: (text: string) => void; onChips?: (chips: string[]) => void; test?: boolean; voice?: boolean },
 ) => Promise<{ session: Session; result: TurnResult; traceId: string }>;
 
 export interface VoiceDeps {
@@ -80,9 +86,19 @@ export interface VoiceDeps {
   fillerAfterMs?: number;
   /** The agent check (src/voiceAgent.ts): at call start, logs an agent that doesn't use this bot. */
   agents?: VoiceAgents;
+  /** How long after a call ends its ElevenLabs timings are read (default 20 s). */
+  metricsAfterMs?: number;
+  /** How long `/ui?after=` waits for a newer turn (default 15 s). */
+  uiWaitMs?: number;
 }
 
 const VOICE_SESSION_RE = /^[A-Za-z0-9_-]{16,64}$/;
+/** An ElevenLabs conversation id (the widget sends it when a call ends). */
+const CONVERSATION_RE = /^[A-Za-z0-9_-]{8,80}$/;
+/** How long the widget's `/ui?after=` waits for a newer turn. */
+const UI_WAIT_MS = 15_000;
+/** ElevenLabs finishes a conversation's record a little after it ends. */
+const METRICS_AFTER_MS = 20_000;
 /** A chat widget's session id (as /api/chat accepts it). */
 const CHAT_SESSION_RE = /^[A-Za-z0-9_-]{8,64}$/;
 /** How long a call id keeps pointing at its chat (calls last minutes). */
@@ -241,6 +257,48 @@ export function nudge(lastReply: string, hinglish: boolean): string {
   return q ? `I'm still here. ${q}` : "I'm still here. Please go ahead.";
 }
 
+/** Seconds with one decimal, for the timing log ("—" when it didn't happen). */
+const secs = (ms: number | null | undefined) => (ms === null || ms === undefined || !Number.isFinite(ms) ? "—" : `${(Math.max(0, ms) / 1000).toFixed(1)}s`);
+
+/** Where a call turn's time went, as one log line (no buyer words). */
+export function timingLine(slug: string, turn: number, t: { queued: number; firstOut?: number; filler?: number; firstWords?: number; options?: number; screen?: number; done: number }, calls: TurnResult["calls"] = []): string {
+  const jev = calls.filter((c) => c.kind === "jev-pick");
+  const rounds = calls.filter((c) => c.kind === "reply");
+  return [
+    `[voice] timing ${slug} turn ${turn}: queued ${secs(t.queued)}`,
+    jev.length ? `jev ${secs(jev[0]!.latencyMs)}` : "jev not waited for",
+    rounds.length ? `haiku ${rounds.map((r) => `r${r.round} first token ${secs(r.firstTokenMs)} of ${secs(r.latencyMs)}`).join(", ")}` : "no model call",
+    `first words ${secs(t.firstWords)}${t.filler !== undefined ? ` (filler at ${secs(t.filler)})` : ""}`,
+    `options ${secs(t.options)}`,
+    `screen ${secs(t.screen)}`,
+    `done ${secs(t.done)}`,
+  ].join(" · ");
+}
+
+/**
+ * ElevenLabs' own per-turn timings for a finished call (GET /v1/convai/conversations/{id}): each metric's
+ * median and max over the call's turns, e.g. speech-to-text, the LLM's first byte (this server) and the voice's.
+ */
+export function callMetricsLine(slug: string, conv: unknown): string | null {
+  const transcript = (conv as { transcript?: unknown })?.transcript;
+  if (!Array.isArray(transcript)) return null;
+  const by = new Map<string, number[]>();
+  for (const t of transcript) {
+    const metrics = (t as { conversation_turn_metrics?: { metrics?: Record<string, { elapsed_time?: unknown }> } })?.conversation_turn_metrics?.metrics;
+    if (!metrics || typeof metrics !== "object") continue;
+    for (const [k, v] of Object.entries(metrics)) {
+      const n = typeof v?.elapsed_time === "number" ? v.elapsed_time : NaN;
+      if (Number.isFinite(n) && /^[\w.-]{1,80}$/.test(k)) (by.get(k) ?? by.set(k, []).get(k)!).push(n);
+    }
+  }
+  if (!by.size) return null;
+  const parts = [...by].sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => {
+    const sorted = [...v].sort((a, b) => a - b);
+    return `${k} median ${sorted[Math.floor((sorted.length - 1) / 2)]!.toFixed(2)}s max ${sorted.at(-1)!.toFixed(2)}s (${v.length})`;
+  });
+  return `[voice] call metrics ${slug}: ${parts.join(" · ")}`;
+}
+
 /** One SSE stream in the OpenAI chat.completion.chunk format. */
 function sseWriter(res: Response, model: string) {
   const id = `chatcmpl-${randomBytes(9).toString("hex")}`;
@@ -290,6 +348,22 @@ export function mountVoice(app: Express, d: VoiceDeps) {
     return c && Date.now() - c.at < CALL_TTL_MS ? c : null;
   };
   const sessionOf = (slug: string, callId: string) => callOf(slug, callId)?.chat ?? `voice-${callId}`;
+  // Each call's latest turn while this server runs (the stored session keeps it across a restart), and
+  // the widgets waiting for a newer one: a turn's buttons reach the page the moment they are spoken.
+  const live = new Map<string, { ui: VoiceUi; at: number }>();
+  const waiting = new Map<string, Set<() => void>>();
+  let waiters = 0;
+  const publish = (slug: string, callId: string, ui: VoiceUi) => {
+    const k = `${slug}:${callId}`;
+    live.set(k, { ui, at: Date.now() });
+    const w = waiting.get(k);
+    if (w) {
+      waiting.delete(k);
+      for (const wake of [...w]) wake();
+    }
+  };
+  const seqOf = (ui: VoiceUi) => (typeof ui.seq === "number" ? ui.seq : ui.turn * 2 + 1);
+  const metricsRead = new Set<string>();
   const perIp = new RateLimiter(10, 60_000);
   const endedPerIp = new RateLimiter(10, 60_000);
 
@@ -323,6 +397,12 @@ export function mountVoice(app: Express, d: VoiceDeps) {
     const model = typeof body.model === "string" && body.model ? body.model.slice(0, 64) : VOICE_MODEL_ID;
     const stream = body.stream !== false;
     const queueKey = `${seller.config.slug}:${internalId}`;
+    const arrived = Date.now();
+    // ElevenLabs drops a request it no longer wants (the buyer kept talking, a speculative turn).
+    let gone = false;
+    res.on("close", () => {
+      if (!res.writableEnded) gone = true;
+    });
 
     // One turn at a time per call: a request that arrives while the last is still answering waits.
     const prev = queues.get(queueKey) ?? Promise.resolve();
@@ -335,7 +415,12 @@ export function mountVoice(app: Express, d: VoiceDeps) {
     }
 
     async function answer() {
-      const session = d.sessions.get(seller.config.slug, internalId);
+      const slug = seller.config.slug;
+      const begun = Date.now();
+      // Dropped while it waited for the turn before it: nobody hears it, and running it would hold up the
+      // next request. Its words aren't lost: they come again in the next request (trailingUserText joins them).
+      if (gone) return void console.log(`[voice] ${slug}: skipped a request ElevenLabs dropped while it waited (${secs(begun - arrived)})`);
+      const session = d.sessions.get(slug, internalId);
       const held = (session.lead as { voice?: VoiceState }).voice;
       // A new call in the same chat starts its own state (what was answered, the last turn's buttons).
       const voice = held?.callId === given ? held : ((session.lead as { voice?: VoiceState }).voice = { callId: given });
@@ -348,6 +433,7 @@ export function mountVoice(app: Express, d: VoiceDeps) {
         : 0;
       let spoken = "";
       const out = stream ? sseWriter(res, model) : null;
+      const at: { firstWords?: number; filler?: number; options?: number; screen?: number } = {};
       const say = (t: string) => {
         const s = forSpeech(t);
         spoken += s;
@@ -387,8 +473,18 @@ export function mountVoice(app: Express, d: VoiceDeps) {
       // A short filler when the first words are slow, so the caller isn't left in silence.
       let started = false;
       const filler = setTimeout(() => {
-        if (!started && out) out.text(hinglish ? "Ji... " : "Okay... ");
+        if (!started && out) {
+          out.text(hinglish ? "Ji... " : "Okay... ");
+          at.filler = Date.now() - arrived;
+        }
       }, d.fillerAfterMs ?? 900);
+      const speaksHindi = () => {
+        const l = session.lead.details?.language ?? session.lead.language;
+        return l ? l === "hinglish" || l === "hindi" : hinglish;
+      };
+      const sep = () => (!spoken || /\s$/.test(spoken) ? "" : " ");
+      let written = "";
+      let optionsSaid = false;
       try {
         const { session: s, result } = await d.chatTurn(req, seller, internalId, input.text, {
           redacted: input.redacted,
@@ -396,13 +492,32 @@ export function mountVoice(app: Express, d: VoiceDeps) {
           voice: true,
           onText: (t) => {
             started = true;
+            at.firstWords ??= Date.now() - arrived;
+            written += t;
             say(t);
+          },
+          // The buttons, as soon as show_options ran: read out now (not after the turn's last model call)
+          // and sent to the page, which shows them while they are spoken.
+          onChips: (chips) => {
+            if (optionsSaid || !chips.length) return;
+            optionsSaid = true;
+            const options = spokenOptions(written, chips, speaksHindi());
+            if (options) {
+              started = true;
+              say(`${sep()}${options}`);
+            }
+            at.options = Date.now() - arrived;
+            const turn = session.turns + 1;
+            publish(slug, given, { turn, seq: turn * 2, partial: true, reply: written.trim(), chips, cards: [], askFor: null, leadStage: session.lead.stage, heard: raw });
+            at.screen = Date.now() - arrived;
           },
         });
         clearTimeout(filler);
-        const sLang = s.lead.details?.language ?? s.lead.language;
-        const options = spokenOptions(result.text, result.askFor ? [] : result.chips, sLang === "hinglish" || sLang === "hindi");
-        if (options) say(`${/\s$/.test(spoken) ? "" : " "}${options}`);
+        const options = optionsSaid ? "" : spokenOptions(result.text, result.askFor ? [] : result.chips, speaksHindi());
+        if (options) {
+          say(`${sep()}${options}`);
+          at.options = Date.now() - arrived;
+        }
         const v = ((s.lead as { voice?: VoiceState }).voice ??= {});
         const prevUi = v.callId === given ? v.ui : undefined;
         const chips = result.askFor ? [] : result.chips.length ? result.chips : carriedChips(prevUi, raw, result.text);
@@ -412,6 +527,7 @@ export function mountVoice(app: Express, d: VoiceDeps) {
         v.lastReply = spoken;
         v.ui = {
           turn: s.turns,
+          seq: s.turns * 2 + 1,
           reply: result.text,
           chips,
           cards: result.cards.map((c) => ({ type: c.type, title: c.title, url: c.url, thumb: c.thumb ?? null, subtitle: c.subtitle, embed: c.embed ?? null })),
@@ -421,6 +537,11 @@ export function mountVoice(app: Express, d: VoiceDeps) {
           heard: raw,
         };
         d.sessions.save(s);
+        publish(slug, given, v.ui);
+        at.screen ??= Date.now() - arrived;
+        finish();
+        console.log(timingLine(slug, s.turns, { queued: begun - arrived, ...at, done: Date.now() - arrived }, result.calls));
+        return;
       } catch (err) {
         clearTimeout(filler);
         console.error("[voice] turn failed", err);
@@ -468,6 +589,7 @@ export function mountVoice(app: Express, d: VoiceDeps) {
       if (typeof chat === "string" && CHAT_SESSION_RE.test(chat) && !chat.startsWith("voice-")) {
         const now = Date.now();
         for (const [k, c] of calls) if (now - c.at > CALL_TTL_MS) calls.delete(k);
+        for (const [k, l] of live) if (now - l.at > CALL_TTL_MS) live.delete(k);
         const k = `${seller.config.slug}:${callId}`;
         calls.set(k, { chat, at: now });
         d.db.setSetting(`${CALL_SETTING}${k}`, JSON.stringify({ chat, at: now }));
@@ -482,6 +604,8 @@ export function mountVoice(app: Express, d: VoiceDeps) {
         .then((c) => {
           if (!c.error && !c.usesBot)
             console.warn(`[voice] agent ${agentId} for ${slug} is not using this bot's Custom LLM: ${c.items.filter((i) => i.blocking).map((i) => i.text).join("; ")}`);
+          const slow = c.items.filter((i) => i.speed && !i.ok);
+          if (!c.error && slow.length) console.warn(`[voice] agent ${agentId} for ${slug} has settings that slow calls: ${slow.map((i) => i.text.replace(/^Speed: /, "")).join("; ")}`);
         })
         .catch(() => {});
     } catch (err) {
@@ -490,27 +614,77 @@ export function mountVoice(app: Express, d: VoiceDeps) {
     }
   });
 
-  // Why a call ended when the buyer didn't end it (an agent setting, an ElevenLabs error): logged only.
+  // A call ended: why, when the buyer didn't end it (an agent setting, an ElevenLabs error), and a little
+  // later ElevenLabs' own timings for each turn (speech-to-text, this server, the voice). Logged only.
   app.post("/api/voice/:seller/ended", express.json({ limit: "4kb" }), (req, res) => {
     const seller = sellerFor(req, res);
     if (!seller) return;
     if (!endedPerIp.allow(req.ip ?? "unknown")) return void res.status(429).end();
     const b = (req.body ?? {}) as Record<string, unknown>;
     const str = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "").replace(/[\r\n]+/g, " ").slice(0, 300);
-    console.warn(`[voice] call ended for ${seller.config.slug}: reason=${str(b.reason)} code=${str(b.closeCode)} ${str(b.closeReason)} ${str(b.message)} ${str(b.context)}`.trim());
+    const slug = seller.config.slug;
+    if (str(b.reason) && str(b.reason) !== "user") console.warn(`[voice] call ended for ${slug}: reason=${str(b.reason)} code=${str(b.closeCode)} ${str(b.closeReason)} ${str(b.message)} ${str(b.context)}`.trim());
+    const conv = typeof b.conversationId === "string" && CONVERSATION_RE.test(b.conversationId) ? b.conversationId : null;
+    const key = apiKey();
+    if (conv && key && !metricsRead.has(conv) && metricsRead.size < 5000) {
+      metricsRead.add(conv);
+      setTimeout(() => {
+        doFetch(`${baseUrl()}/v1/convai/conversations/${encodeURIComponent(conv)}`, { headers: { "xi-api-key": key } })
+          .then(async (r) => {
+            if (!r.ok) return console.warn(`[voice] call metrics ${slug}: HTTP ${r.status}`);
+            const line = callMetricsLine(slug, await r.json());
+            console.log(line ?? `[voice] call metrics ${slug}: none in the conversation record`);
+          })
+          .catch((err) => console.warn(`[voice] call metrics ${slug}: ${err instanceof Error ? err.message : String(err)}`));
+      }, d.metricsAfterMs ?? METRICS_AFTER_MS).unref?.();
+    }
     res.status(204).end();
   });
 
-  app.get("/api/voice/:seller/ui", (req, res) => {
+  app.get("/api/voice/:seller/ui", async (req, res) => {
     const seller = sellerFor(req, res);
     if (!seller) return;
     const sid = typeof req.query.sessionId === "string" ? req.query.sessionId : "";
     if (!VOICE_SESSION_RE.test(sid)) return void res.status(400).json({ error: "sessionId is required" });
-    const stored = d.db.loadSession(`${seller.config.slug}:${sessionOf(seller.config.slug, sid)}`);
-    const v = (stored?.lead as { voice?: VoiceState } | undefined)?.voice;
-    // Only this call's turns (a chat's earlier call left its own).
-    const ui = v && (v.callId === sid || (!v.callId && !callOf(seller.config.slug, sid))) ? (v.ui ?? null) : null;
+    const slug = seller.config.slug;
+    const k = `${slug}:${sid}`;
+    const current = (): VoiceUi | null => {
+      const stored = d.db.loadSession(`${slug}:${sessionOf(slug, sid)}`);
+      const v = (stored?.lead as { voice?: VoiceState } | undefined)?.voice;
+      // Only this call's turns (a chat's earlier call left its own).
+      const saved = v && (v.callId === sid || (!v.callId && !callOf(slug, sid))) ? (v.ui ?? null) : null;
+      const now = live.get(k)?.ui ?? null;
+      return now && (!saved || seqOf(now) >= seqOf(saved)) ? now : saved;
+    };
+    // `after`: the page already has that update; wait (up to 15 s) for a newer one.
+    const after = typeof req.query.after === "string" && /^-?\d{1,9}$/.test(req.query.after) ? Number(req.query.after) : null;
+    let ui = current();
+    if (after !== null && (!ui || seqOf(ui) <= after)) {
+      const set = waiting.get(k) ?? new Set<() => void>();
+      if (set.size < 4 && waiters < 1000) {
+        await new Promise<void>((resolve) => {
+          let done = false;
+          const wake = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            set.delete(wake);
+            if (!set.size && waiting.get(k) === set) waiting.delete(k);
+            waiters--;
+            resolve();
+          };
+          const timer = setTimeout(wake, d.uiWaitMs ?? UI_WAIT_MS);
+          waiters++;
+          set.add(wake);
+          waiting.set(k, set);
+          req.on("close", wake);
+        });
+        ui = current();
+      }
+    }
+    if (res.writableEnded || res.destroyed) return;
     res.setHeader("Cache-Control", "no-store");
-    res.json({ ui });
+    // longPoll: this server waits for `after`, so the page may ask again at once.
+    res.json({ ui: after !== null && ui && seqOf(ui) <= after ? null : ui, longPoll: true });
   });
 }

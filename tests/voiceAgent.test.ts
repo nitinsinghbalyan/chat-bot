@@ -65,6 +65,24 @@ describe("judging the seller's ElevenLabs agent", () => {
     expect(r.ok).toBe(false);
     expect(r.usesBot).toBe(true);
   });
+  it("flags the settings that slow every turn down, without calling the agent broken", () => {
+    const g: any = good("https://bots.example.com");
+    g.conversation_config.turn = { speculative_turn: true, turn_eagerness: "patient", soft_timeout_config: { timeout_seconds: 1 } };
+    g.conversation_config.tts = { model_id: "eleven_multilingual_v2" };
+    const r = judgeAgent(g, e);
+    expect(r.usesBot).toBe(true);
+    expect(r.ok).toBe(false);
+    const slow = r.items.filter((i) => i.speed && !i.ok).map((i) => i.text);
+    expect(slow).toHaveLength(4);
+    expect(slow[0]).toMatch(/^Speed: speculative turn is on/);
+    expect(slow[1]).toMatch(/turn eagerness is Patient/);
+    expect(slow[2]).toMatch(/voice model is eleven_multilingual_v2.*Flash v2\.5/);
+    expect(slow[3]).toMatch(/own filler plays after 1s/);
+    // A fast agent: nothing to tidy.
+    g.conversation_config.turn = { speculative_turn: false, turn_eagerness: "normal" };
+    g.conversation_config.tts = { model_id: "eleven_flash_v2_5" };
+    expect(judgeAgent(g, e).ok).toBe(true);
+  });
 });
 
 describe("the Voice card's agent check and one-click setup", () => {
@@ -132,6 +150,9 @@ describe("the Voice card's agent check and one-click setup", () => {
         backup_llm_config: { preference: "disabled" },
       },
     });
+    // No speculative turn (it runs turns the buyer hasn't finished); the voice is never touched.
+    expect(patch.body.conversation_config.turn).toEqual({ speculative_turn: false });
+    expect(patch.body.conversation_config.tts).toBeUndefined();
 
     const after = await (await fetch(`${base}${r.headers.get("location")}`, { headers: auth })).text();
     expect(after).toContain("the agent now uses this bot");

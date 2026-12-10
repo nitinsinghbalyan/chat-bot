@@ -53,6 +53,10 @@ export interface AppDeps {
   elevenLabsApiKey?: string;
   /** Default 900 ms. */
   voiceFillerAfterMs?: number;
+  /** How long the call page's `/ui?after=` waits for a newer turn (default 15 s). */
+  voiceUiWaitMs?: number;
+  /** How long after a call ends its ElevenLabs timings are read (default 20 s). */
+  voiceMetricsAfterMs?: number;
 }
 
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -113,7 +117,7 @@ export function createApp(deps: AppDeps) {
   // Chat requests are small; the admin KB upload has its own, larger limit.
   // The voice channel's Custom LLM gets the whole call each turn, so it parses its own, larger body first.
   const voiceAgents = new VoiceAgents({ fetch: deps.voiceFetch, apiKey: deps.elevenLabsApiKey });
-  mountVoice(app, { sellers, db, sessions, chatTurn, apiCaller: (req, res) => apiCaller(req, res), originAllowed: (req, seller) => originAllowed(req, seller), fetch: deps.voiceFetch, apiKey: deps.elevenLabsApiKey, fillerAfterMs: deps.voiceFillerAfterMs, agents: voiceAgents });
+  mountVoice(app, { sellers, db, sessions, chatTurn, apiCaller: (req, res) => apiCaller(req, res), originAllowed: (req, seller) => originAllowed(req, seller), fetch: deps.voiceFetch, apiKey: deps.elevenLabsApiKey, fillerAfterMs: deps.voiceFillerAfterMs, uiWaitMs: deps.voiceUiWaitMs, metricsAfterMs: deps.voiceMetricsAfterMs, agents: voiceAgents });
   app.use("/api", express.json({ limit: "16kb" }));
 
   const sameHost = (req: Request, url: string | undefined): boolean => {
@@ -249,7 +253,7 @@ export function createApp(deps: AppDeps) {
     seller: SellerContext,
     sessionId: string,
     text: string,
-    t: { redacted: unknown; pageUrl?: string; onText?: (text: string) => void; test?: boolean; api?: Record<string, string>; voice?: boolean },
+    t: { redacted: unknown; pageUrl?: string; onText?: (text: string) => void; onChips?: (chips: string[]) => void; test?: boolean; api?: Record<string, string>; voice?: boolean },
   ) {
     const slug = seller.config.slug;
     const pageUrl = t.pageUrl;
@@ -326,7 +330,7 @@ export function createApp(deps: AppDeps) {
                 jev,
                 makeQuote,
               },
-              { onText: t.onText ?? (() => {}) },
+              { onText: t.onText ?? (() => {}), onChips: t.onChips },
               { pageUrl, pageEntry, compare: !!t.test && !t.voice, voice: t.voice, listedPrices: db.getSetting(voicePriceSetting(slug)) !== "off" },
             );
       const chat = addChatUsage(session, result);

@@ -16,6 +16,8 @@ export interface AgentCheckItem {
   text: string;
   /** True when the call won't be this bot at all (not merely a setting to tidy). */
   blocking?: boolean;
+  /** A setting that makes calls slower (a warning, never blocking). */
+  speed?: boolean;
 }
 export interface AgentCheck {
   /** Every item ok. */
@@ -47,8 +49,15 @@ interface AgentPrompt {
   backup_llm_config?: { preference?: string | null } | null;
 }
 interface AgentBody {
-  conversation_config?: { agent?: { first_message?: string | null; prompt?: AgentPrompt | null } | null } | null;
+  conversation_config?: {
+    agent?: { first_message?: string | null; prompt?: AgentPrompt | null } | null;
+    turn?: { speculative_turn?: boolean | null; turn_eagerness?: string | null; soft_timeout_config?: { timeout_seconds?: number | null } | null } | null;
+    tts?: { model_id?: string | null } | null;
+  } | null;
 }
+
+/** ElevenLabs voice models that start speaking fastest (the others take noticeably longer per reply). */
+const FAST_TTS = /^eleven_(flash|turbo)_/;
 
 /** The Custom LLM path for a seller (ElevenLabs appends /chat/completions; the form without /v1 works too). */
 export const voiceLlmPath = (slug: string) => `/api/v1/bots/${slug}/voice/v1`;
@@ -95,7 +104,26 @@ export function judgeAgent(agent: AgentBody, e: AgentExpect): Omit<AgentCheck, "
         ? { ok: true, text: "First message: ours" }
         : { ok: false, text: `First message: "${first.slice(0, 160)}", not ours ("${e.firstMessage}")` },
   );
+  items.push(...speedItems(agent));
   return { ok: items.every((i) => i.ok), usesBot: !items.some((i) => i.blocking), items };
+}
+
+/** Agent settings that slow every turn of a call down, each with what to change in ElevenLabs. */
+export function speedItems(agent: AgentBody): AgentCheckItem[] {
+  const turn = agent.conversation_config?.turn ?? {};
+  const tts = agent.conversation_config?.tts?.model_id ?? "";
+  const out: AgentCheckItem[] = [];
+  out.push(
+    turn.speculative_turn
+      ? { ok: false, speed: true, text: "Speed: speculative turn is on. ElevenLabs asks this bot before the buyer has finished and throws the answer away when they go on talking, and the real turn waits behind it. Turn it off (Advanced, Turn taking) or click Set up the agent for me" }
+      : { ok: true, speed: true, text: "Speed: speculative turn off" },
+  );
+  if (turn.turn_eagerness === "patient") out.push({ ok: false, speed: true, text: "Speed: turn eagerness is Patient, so the agent waits longer after the buyer stops talking. Normal answers sooner (Advanced, Turn taking)" });
+  if (tts && !FAST_TTS.test(tts)) out.push({ ok: false, speed: true, text: `Speed: the voice model is ${tts}, which starts speaking more slowly than Flash v2.5 (Voice, TTS model). Flash v2.5 speaks Hindi and English` });
+  else if (tts) out.push({ ok: true, speed: true, text: `Speed: voice model ${tts}` });
+  const soft = turn.soft_timeout_config?.timeout_seconds;
+  if (typeof soft === "number" && soft > 0 && soft < 2) out.push({ ok: false, speed: true, text: `Speed: ElevenLabs' own filler plays after ${soft}s, over this bot's "Ji..." (Advanced, Soft timeout: off, or 2s or more)` });
+  return out;
 }
 
 export interface VoiceAgentsDeps {
@@ -148,7 +176,8 @@ export class VoiceAgents {
 
   /**
    * Points the agent at this bot: stores `botKey` (a new Live key) as a workspace secret, then sets
-   * Custom LLM (URL, model id, that secret), the call id prompt line, our First message and no backup LLM.
+   * Custom LLM (URL, model id, that secret), the call id prompt line, our First message, no backup LLM and
+   * no speculative turn. The voice and its model are never changed.
    */
   async setup(agentId: string, e: AgentExpect, botKey: string): Promise<{ ok: true } | { ok: false; error: string }> {
     const headers = { "xi-api-key": this.key() ?? "", "Content-Type": "application/json" };
@@ -173,6 +202,8 @@ export class VoiceAgents {
               backup_llm_config: { preference: "disabled" },
             },
           },
+          // A speculative turn runs this bot for words the buyer hasn't finished; the real turn then waits.
+          turn: { speculative_turn: false },
         },
       };
       const r = await this.doFetch(`${this.base()}/v1/convai/agents/${encodeURIComponent(agentId)}`, { method: "PATCH", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
