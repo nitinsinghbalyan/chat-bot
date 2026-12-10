@@ -51,7 +51,7 @@ ${o.noindex ? '<meta name="robots" content="noindex, follow">' : ""}
 </head>
 <body>
 ${o.body}
-${o.widget ? `<script src="/widget.js" defer${widgetAttrs}></script>\n<script src="/voice.js" defer${widgetAttrs}></script>` : ""}
+${o.widget ? `<script src="/widget.js" defer${widgetAttrs}></script>` : ""}
 </body>
 </html>`;
 }

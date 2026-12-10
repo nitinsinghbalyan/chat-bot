@@ -47,8 +47,7 @@ chat-bot/
 │       └── sitemap.xml        Pages to crawl into the catalogue
 │
 ├── public/                    Static files served as-is
-│   ├── widget.js        ~650  Chat widget (bottom-right): SSE stream, chips, cards, OTP, summary card, one feedback vote
-│   ├── voice.js         ~330  "Talk to us" voice call button and panel (ElevenLabs SDK): live transcript, buttons, cards and summary beside the call
+│   ├── widget.js        ~950  Chat widget (bottom-right): SSE stream, chips, cards, OTP, summary card, one feedback vote; voice calls inside the chat (mic button, call bar, the call's turns in the thread)
 │   ├── site.css         ~220  Styles for the generated seller websites and directory
 │   ├── admin.css        ~400  Styles for /admin (teal design tokens, cards, sellers table, seller page, dark mode)
 │   └── demo.html              Local page to try the widget

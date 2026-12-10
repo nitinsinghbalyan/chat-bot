@@ -58,8 +58,10 @@ export interface LeadState {
   buyerId?: string;
   /** True once a lead row exists. A chat opened with a verified buyer is "captured" before its first save_lead. */
   saved?: boolean;
-  /** "voice" on a live call: need first, the mobile asked at the end and saved without an OTP. */
+  /** "voice" while this turn is on a live call: need first, the mobile asked at the end and saved without an OTP. Set per turn (a chat can switch to a call and back). */
   channel?: "voice";
+  /** True once any turn of this chat was on a call: the lead row's channel, and the call's shorter spec list stays. */
+  called?: boolean;
   /** True when the mobile was taken on a call without an OTP (the lead shows it as not verified). */
   mobileUnverified?: boolean;
   /** This seller's last enquiry from the same mobile (another chat), for a "welcome back". */

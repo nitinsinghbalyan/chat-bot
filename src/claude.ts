@@ -195,7 +195,17 @@ export async function runTurn(
 
   const trace = deps.trace ?? noTracing;
   // A call: need first, the mobile at the end without an OTP, at most a few spec questions (tools.ts, isqTracker.ts).
-  if (opts.voice) session.lead.channel = "voice";
+  // A chat can start a call and go back to typing, so the channel is set for each turn.
+  if (opts.voice) {
+    session.lead.channel = "voice";
+    session.lead.called = true;
+    // A number typed in the chat but never verified: a call has no OTP, so it asks for the mobile at the end instead.
+    if (session.lead.stage === "otp_sent" || session.lead.stage === "locked") {
+      session.lead.stage = "none";
+      session.lead.mobile = undefined;
+      session.lead.otpAttempts = 0;
+    }
+  } else if (session.lead.channel) session.lead.channel = undefined;
   // Listed rates are said only on a call, and only while the seller's "Say listed price on calls" switch is on.
   const sayPrices = !!opts.voice && opts.listedPrices !== false;
   const leadStageBefore = session.lead.stage;

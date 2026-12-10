@@ -329,7 +329,7 @@ function detailColumns(lead: LeadState): Partial<Lead> {
     flag: d.flag ?? "",
     notes: d.notes ?? [],
     callSummary: d.callSummary ?? "",
-    channel: lead.channel ?? "",
+    channel: lead.channel ?? (lead.called ? "voice" : ""),
   };
 }
 
@@ -477,7 +477,7 @@ const SUMMARY_SHOWN =
   "The buyer now sees a summary card with all these details. In one short sentence, say our team will contact them and ask if anything needs changing, then call show_options with \"All correct\" and \"Change a detail\". Do not repeat the details or promise a time.";
 /** On a call the summary is also heard: read back in one sentence. */
 const SUMMARY_SPOKEN =
-  "The summary card is shown beside the call, but the caller listens: in one sentence, read back the product, its key specification, the quantity and the delivery city (e.g. \"So that's two automatic CNC press brakes, 3 metre, for Pune.\"), then ask if it's all correct, and call show_options with \"All correct\" and \"Change a detail\". Don't read the mobile number or promise a time.";
+  "The summary card is shown in the chat window, but the caller listens: in one sentence, read back the product, its key specification, the quantity and the delivery city (e.g. \"So that's two automatic CNC press brakes, 3 metre, for Pune.\"), then ask if it's all correct, and call show_options with \"All correct\" and \"Change a detail\". Don't read the mobile number or promise a time.";
 const summaryShown = (lead: LeadState) => (lead.channel === "voice" ? SUMMARY_SPOKEN : SUMMARY_SHOWN);
 
 export function describeLeadStatus(lead: LeadState, src?: IsqSource | null): string {
