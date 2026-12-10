@@ -46,6 +46,9 @@ ${canonical ? `<link rel="canonical" href="${esc(canonical)}">` : ""}
 ${o.noindex ? '<meta name="robots" content="noindex, follow">' : ""}
 <meta name="referrer" content="no-referrer">
 <link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="/site.css">
 <style>:root{--brand:${/^#[0-9a-fA-F]{6}$/.test(o.color ?? "") ? o.color : "#0b5cad"}}</style>
 </head>

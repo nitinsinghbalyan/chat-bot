@@ -52,15 +52,19 @@ function image(src: string | null | undefined, alt: string, cls = ""): string {
   return `<img class="img ${cls}" src="${esc(url)}" alt="${esc(alt)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'img placeholder ${cls}'}))">`;
 }
 
-function chatButton(seller: SellerContext, label: string, message?: string, cls = "btn"): string {
+function chatButton(seller: SellerContext, label: string, message?: string, cls = "btn", withIcon = false): string {
   const payload = JSON.stringify(message ? { message } : {});
-  return `<button type="button" class="${cls}" data-chat-open="${esc(seller.config.slug)}" data-chat-options="${esc(payload)}">${esc(label)}</button>`;
+  return `<button type="button" class="${cls}" data-chat-open="${esc(seller.config.slug)}" data-chat-options="${esc(payload)}">${withIcon ? CHAT_ICON : ""}${esc(label)}</button>`;
 }
 
-function telLink(phone: unknown, cls = "btn ghost"): string {
+function telLink(phone: unknown, cls = "btn"): string {
   if (!phone) return "";
-  return `<a class="${cls}" href="tel:${esc(String(phone).replace(/[^\d+]/g, ""))}">Call ${esc(phone)}</a>`;
+  return `<a class="${cls}" href="${telHref(phone)}">Call ${esc(phone)}</a>`;
 }
+
+const SEARCH_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`;
+const CHAT_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.8 7L4 20l1.1-4.6A8 8 0 1 1 21 12Z"/></svg>`;
+const telHref = (phone: unknown) => `tel:${esc(String(phone).replace(/[^\d+]/g, ""))}`;
 
 const PAGE_SCRIPT = `<script>
 document.addEventListener("click", function (e) {
@@ -144,11 +148,9 @@ function header(seller: SellerContext, active: NavKey = ""): string {
   const productsMenu = cats.length
     ? `<div class="dropdown">${link("products", `${b}/products`, "Products")}<div class="dropdown-menu">${cats.map((c) => `<a href="${esc(`${b}/c/${c.slug}`)}">${esc(c.title)}</a>`).join("")}</div></div>`
     : link("products", `${b}/products`, "Products");
-  return `<div class="topbar"><div class="wrap topbar-row"><span>${esc(tagline(seller))}</span><div class="topbar-actions">${phone ? `<a href="tel:${esc(String(phone).replace(/[^\d+]/g, ""))}">☎ ${esc(phone)}</a>` : ""}${chatButton(seller, "Get a quote", "I'd like to get a quote.", "btn light tiny")}</div></div></div>
-<header class="top">
+  return `<header class="top">
   <div class="wrap top-row">
     <a class="brand" href="${esc(`${b}/`)}">${logo ? `<img src="${esc(logo)}" alt="" referrerpolicy="no-referrer">` : `<span class="mark" aria-hidden="true">${esc(seller.config.name.charAt(0))}</span>`}<span>${esc(seller.config.name)}</span></a>
-    <button type="button" class="menu-toggle" aria-label="Menu" aria-expanded="false" aria-controls="mainnav" data-menu-toggle>☰</button>
     <nav class="mainnav" id="mainnav" aria-label="Main">
       ${link("home", `${b}/`, "Home")}
       ${link("about", `${b}/about`, "About Us")}
@@ -156,8 +158,10 @@ function header(seller: SellerContext, active: NavKey = ""): string {
       ${link("contact", `${b}/contact`, "Contact Us")}
     </nav>
     <form class="search" action="${esc(`${b}/search`)}" method="get" role="search">
-      <input name="q" placeholder="Search machines" aria-label="Search products">
+      <label>${SEARCH_ICON}<input type="search" name="q" placeholder="Search products" aria-label="Search products"></label>
     </form>
+    ${phone ? `<a class="tel" href="${telHref(phone)}"><b>${esc(phone)}</b><span>Answered by us or our AI assistant</span></a>` : ""}
+    ${chatButton(seller, "Get a quote", "I'd like to get a quote.", "btn brand quote")}
   </div>
 </header>`;
 }
@@ -166,38 +170,37 @@ function footer(seller: SellerContext): string {
   const bc = seller.kb.businessCard;
   const b = base(seller);
   const { city, address } = splitLocation(bc.location);
-  const cats = seller.catalogue.list("category").slice(0, 8);
+  const cats = seller.catalogue.list("category").slice(0, 6);
   const site = safeUrl(seller.config.siteUrl);
   return `<footer class="foot">
   <div class="wrap foot-grid">
-    <div>
+    <div class="foot-co">
       <strong>${esc(bc.name)}</strong>
-      <p class="muted">${esc([bc.nature?.join(", "), city].filter(Boolean).join(" · "))}</p>
-      ${address ? `<p class="muted small">${esc(address)}</p>` : ""}
-      ${bc.listed_contact ? `<p><a href="tel:${esc(String(bc.listed_contact).replace(/[^\d+]/g, ""))}">☎ ${esc(bc.listed_contact)}</a></p>` : ""}
+      <p>${esc([bc.nature?.join(", "), city].filter(Boolean).join(" · "))}</p>
+      ${address ? `<p class="small">${esc(address)}</p>` : ""}
+      ${bc.listed_contact ? `<p><a href="${telHref(bc.listed_contact)}">${esc(bc.listed_contact)}</a></p>` : ""}
     </div>
-    <div>
+    <nav aria-label="Products">
       <strong>Products</strong>
-      <ul class="plain">${cats.length ? cats.map((c) => `<li><a href="${esc(`${b}/c/${c.slug}`)}">${esc(c.title)}</a></li>`).join("") : `<li><a href="${esc(`${b}/products`)}">All products</a></li>`}</ul>
-    </div>
-    <div>
+      <ul class="plain">${cats.map((c) => `<li><a href="${esc(`${b}/c/${c.slug}`)}">${esc(c.title)}</a></li>`).join("")}<li><a href="${esc(`${b}/products`)}">${cats.length ? "All categories" : "All products"}</a></li></ul>
+    </nav>
+    <nav aria-label="Company">
       <strong>Company</strong>
       <ul class="plain">
         <li><a href="${esc(`${b}/`)}">Home</a></li>
         <li><a href="${esc(`${b}/about`)}">About Us</a></li>
-        <li><a href="${esc(`${b}/products`)}">Products</a></li>
         <li><a href="${esc(`${b}/contact`)}">Contact Us</a></li>
         ${site ? `<li><a href="${esc(site)}" rel="noopener">Official website</a></li>` : ""}
       </ul>
-    </div>
+    </nav>
   </div>
-  <div class="wrap muted small foot-note">Product details are taken from ${site ? `<a href="${esc(site)}" rel="noopener">${esc(new URL(site).hostname)}</a>` : "the seller's website"}. Prices are indicative starting prices; our team confirms the final quote. · <a href="/">All sellers</a></div>
+  <div class="wrap foot-note">Product details are taken from ${site ? `<a href="${esc(site)}" rel="noopener">${esc(new URL(site).hostname)}</a>` : "the seller's website"}. Prices are indicative starting prices; our team confirms the final quote. · <a href="/">All sellers</a></div>
 </footer>`;
 }
 
 function keySpecs(p: CatalogueEntry, n: number): string {
   const specs = Object.entries(p.specs).slice(0, n);
-  return specs.length ? `<ul class="keyspecs">${specs.map(([k, v]) => `<li><span>${esc(k)}</span> ${esc(v)}</li>`).join("")}</ul>` : "";
+  return specs.length ? `<dl class="keyspecs">${specs.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>` : "";
 }
 
 function productCard(seller: SellerContext, p: ProductLike): string {
@@ -208,7 +211,7 @@ function productCard(seller: SellerContext, p: ProductLike): string {
     return `<article class="card product">
   <a href="${href}" rel="noopener">${image(p.image, title)}</a>
   <div class="card-body"><a class="card-title" href="${href}" rel="noopener">${esc(title)}</a><div class="muted small">Details on the official site</div></div>
-  <div class="card-actions">${chatButton(seller, "Get quote", `I'd like a quote for the ${title}.`, "btn small")}</div>
+  <div class="card-actions">${chatButton(seller, "Get quote", `I'd like a quote for the ${title}.`, "btn brand small")}</div>
 </article>`;
   }
   const href = esc(`${base(seller)}/p/${p.slug}`);
@@ -219,23 +222,23 @@ function productCard(seller: SellerContext, p: ProductLike): string {
     ${p.price_text ? `<div class="price">${esc(startingPrice(p.price_text))}</div>` : '<div class="muted small">Price on request</div>'}
     ${keySpecs(p, 3)}
   </div>
-  <div class="card-actions"><a class="btn small ghost" href="${href}">View details</a>${chatButton(seller, "Get quote", `I'd like a quote for the ${title}.`, "btn small")}</div>
+  <div class="card-actions"><a class="btn small" href="${href}">Details</a>${chatButton(seller, "Get quote", `I'd like a quote for the ${title}.`, "btn brand small")}</div>
 </article>`;
 }
 
 function categoryCard(seller: SellerContext, c: CatalogueEntry): string {
   const href = esc(`${base(seller)}/c/${c.slug}`);
-  return `<a class="card category" href="${href}">${image(categoryImage(seller, c), c.title)}<div class="card-body"><div class="card-title">${esc(c.title)}</div><div class="muted small">${c.products.length ? `${c.products.length} product${c.products.length === 1 ? "" : "s"} · ` : ""}View range →</div></div></a>`;
+  return `<a class="cat" href="${href}">${image(categoryImage(seller, c), c.title)}<div><div class="cat-name">${esc(c.title)}</div><div class="muted small">${c.products.length ? `${c.products.length} product${c.products.length === 1 ? "" : "s"}` : "View range →"}</div></div></a>`;
 }
 
 const grid = (items: string[], cls = "") => `<div class="grid ${cls}">${items.join("")}</div>`;
 
 function contactBlock(seller: SellerContext): string {
-  return `<section class="contact">
-  <div><h2>Looking for the right machine?</h2><p class="muted">Tell our assistant what you need. Verify your mobile number with an OTP and our team will call you back with a quote.</p></div>
-  <div class="contact-actions">
-    ${chatButton(seller, "Send an enquiry", "I'd like to send an enquiry.")}
-    ${telLink(seller.kb.businessCard.listed_contact)}
+  return `<section class="band" id="contact">
+  <div><h2>Looking for the right product?</h2><p>Talk to our AI assistant: it answers from our catalogue and takes your enquiry. Our team confirms the final price, freight and delivery.</p></div>
+  <div class="band-actions">
+    ${chatButton(seller, "Talk to our AI assistant", "I'd like to send an enquiry.", "btn light", true)}
+    ${telLink(seller.kb.businessCard.listed_contact, "btn outline-light")}
   </div>
 </section>`;
 }
@@ -249,10 +252,10 @@ function pageHead(title: string, subtitle?: string): string {
   return `<section class="pagehead"><div class="wrap"><h1>${esc(title)}</h1>${subtitle ? `<p>${esc(subtitle)}</p>` : ""}</div></section>`;
 }
 
-function sellerPage(seller: SellerContext, o: { title: string; active?: NavKey; main: string; canonical?: string | null; description?: string; before?: string }): string {
+function sellerPage(seller: SellerContext, o: { title: string; active?: NavKey; main: string; canonical?: string | null; description?: string; before?: string; bare?: boolean }): string {
   const body = `${header(seller, o.active)}
 ${o.before ?? ""}
-<main class="wrap">
+<main${o.bare ? "" : ' class="wrap"'}>
 ${o.main}
 </main>
 ${footer(seller)}
@@ -274,7 +277,7 @@ function productCardTiles(seller: SellerContext): string {
     seller.kb.productCards.slice(0, 12).map(
       (c) => `<article class="card"><div class="card-body"><div class="card-title">${esc(c.canonical_name)}</div>${
         (c.aliases as string[] | undefined)?.length ? `<div class="muted small">${esc((c.aliases as string[]).slice(0, 4).join(" · "))}</div>` : ""
-      }</div><div class="card-actions">${chatButton(seller, "Ask about this", `Tell me about your ${c.canonical_name}.`, "btn small")}</div></article>`,
+      }</div><div class="card-actions">${chatButton(seller, "Ask about this", `Tell me about your ${c.canonical_name}.`, "btn brand small")}</div></article>`,
     ),
   );
 }
@@ -330,66 +333,68 @@ export function sellerHomePage(seller: SellerContext): string {
   const heroProduct = featured(products, 1)[0];
   const heroImage = heroProduct?.image ?? (categories[0] ? categoryImage(seller, categories[0]) : null);
   const facts = [
-    bc.nature?.length ? { k: "Nature of business", v: bc.nature.join(", ") } : null,
-    city ? { k: "Based in", v: city } : null,
-    categories.length ? { k: "Product categories", v: String(categories.length) } : null,
-    products.length ? { k: "Machines listed", v: String(products.length) } : null,
+    bc.nature?.length ? { k: "Business", v: bc.nature.join(", ") } : null,
+    categories.length ? { k: "Categories", v: String(categories.length) } : null,
+    products.length ? { k: "Products listed", v: String(products.length) } : null,
   ].filter((f): f is { k: string; v: string } => !!f);
-
-  const hero = `<section class="hero">
-  <div class="wrap hero-grid">
-    <div>
-      <p class="eyebrow">${esc(bc.nature?.join(", ") || "Welcome")}</p>
-      <h1>${esc(bc.name)}</h1>
-      <p class="lead">${esc(tagline(seller))}</p>
-      <div class="hero-actions">${chatButton(seller, "Send an enquiry", "I'd like to send an enquiry.", "btn light")} <a class="btn outline-light" href="${esc(`${b}/products`)}">View our products</a></div>
-    </div>
-    ${heroImage ? `<div class="hero-media">${image(heroImage, heroProduct?.title ?? bc.name)}</div>` : ""}
-  </div>
-</section>
-${facts.length ? `<section class="facts"><div class="wrap facts-row">${facts.map((f) => `<div><b>${esc(f.v)}</b><span>${esc(f.k)}</span></div>`).join("")}</div></section>` : ""}`;
+  const eyebrow = [bc.nature?.join(", "), city].filter(Boolean).join(" · ") || "Welcome";
 
   const main = `
-  ${
-    categories.length
-      ? `<section><div class="section-head"><h2>Our product range</h2><a href="${esc(`${b}/products`)}">All products →</a></div>${grid(categories.slice(0, 12).map((c) => categoryCard(seller, c)), "cats-grid")}</section>`
-      : ""
-  }
-  ${
-    products.length
-      ? `<section><div class="section-head"><h2>Featured machines</h2><a href="${esc(`${b}/products`)}">See all ${products.length} →</a></div>${grid(featured(products, 8).map((p) => productCard(seller, p)))}</section>`
-      : ""
-  }
-  ${
-    !crawled
-      ? `<section><h2>Our machines</h2>${productCardTiles(seller)}<p class="muted small">The full catalogue with photos and specifications appears here once our website has been crawled. Meanwhile, ask our assistant anything.</p></section>`
-      : ""
-  }
-  <section class="about-teaser">
-    <div>
-      <h2>About ${esc(seller.config.name)}</h2>
-      ${aboutParagraphs(seller)
-        .slice(0, 2)
-        .map((p) => `<p>${esc(p)}</p>`)
-        .join("")}
-      <a class="btn ghost" href="${esc(`${b}/about`)}">More about us</a>
-    </div>
-    ${bc.deals_in?.length ? `<div><h3>We deal in</h3><div class="tags">${bc.deals_in.slice(0, 18).map((d) => `<span class="tag">${esc(d)}</span>`).join("")}</div></div>` : ""}
-  </section>
-  <section>
-    <h2>How to get a quote</h2>
-    <ol class="steps">
-      <li><b>Tell us what you need</b><span>Chat with our assistant about the machine, size or capacity you're looking for.</span></li>
-      <li><b>Verify your mobile</b><span>Share your mobile number and confirm it with a one-time password.</span></li>
-      <li><b>Our team calls you</b><span>We'll get back to you with the right machine and a formal quote.</span></li>
-    </ol>
-  </section>
-  ${contactBlock(seller)}`;
+<section class="hero wrap">
+  <div class="hero-text">
+    <p class="eyebrow">${esc(eyebrow)}</p>
+    <h1>${esc(bc.name)}</h1>
+    <p class="lead">${esc(tagline(seller))}</p>
+    <div class="hero-actions">${chatButton(seller, "Talk to our AI assistant", "I'd like to send an enquiry.", "btn brand", true)} <a class="btn" href="${esc(`${b}/products`)}">Browse products</a></div>
+    ${facts.length ? `<dl class="facts">${facts.map((f) => `<div><dt>${esc(f.k)}</dt><dd>${esc(f.v)}</dd></div>`).join("")}</dl>` : ""}
+  </div>
+  ${heroImage ? `<div class="hero-media">${image(heroImage, heroProduct?.title ?? bc.name)}</div>` : ""}
+</section>
+${
+  categories.length
+    ? `<section class="shade"><div class="wrap sec"><div class="section-head"><h2>Product range</h2><a href="${esc(`${b}/products`)}">${categories.length > 1 ? `All ${categories.length} categories →` : "All products →"}</a></div><div class="cats">${categories
+        .slice(0, 12)
+        .map((c) => categoryCard(seller, c))
+        .join("")}</div></div></section>`
+    : ""
+}
+${
+  products.length
+    ? `<section class="wrap sec"><div class="section-head"><h2>Featured products</h2><a href="${esc(`${b}/products`)}">See all ${products.length} →</a></div><div class="grid prods">${featured(products, 8)
+        .map((p) => productCard(seller, p))
+        .join("")}</div><p class="muted small note">Prices are indicative starting prices; our team confirms the final quote.</p></section>`
+    : ""
+}
+${
+  !crawled
+    ? `<section class="wrap sec"><h2>Our products</h2>${productCardTiles(seller)}<p class="muted small note">The full catalogue with photos and specifications appears here once our website has been crawled. Meanwhile, ask our assistant anything.</p></section>`
+    : ""
+}
+<section class="shade"><div class="wrap sec">
+  <h2>How to get a quote</h2>
+  <ol class="steps">
+    <li><b>Tell us what you need</b><span>Speak or type to our AI assistant in Hindi, English or Hinglish. It answers from our catalogue, any time of day.</span></li>
+    <li><b>Verify your mobile</b><span>Share your mobile number and confirm it with a one-time password.</span></li>
+    <li><b>Our team calls you</b><span>We call back with the right product and a formal quote.</span></li>
+  </ol>
+</div></section>
+<section class="wrap sec about-teaser" id="about">
+  <div>
+    <h2>About us</h2>
+    ${aboutParagraphs(seller)
+      .slice(0, 2)
+      .map((p) => `<p>${esc(p)}</p>`)
+      .join("")}
+    <a class="more" href="${esc(`${b}/about`)}">More about us →</a>
+  </div>
+  ${bc.deals_in?.length ? `<div><h3>We deal in</h3><div class="tags">${bc.deals_in.slice(0, 18).map((d) => `<span class="tag">${esc(d)}</span>`).join("")}</div></div>` : ""}
+</section>
+<div class="wrap">${contactBlock(seller)}</div>`;
 
   return sellerPage(seller, {
     title: bc.name,
     active: "home",
-    before: hero,
+    bare: true,
     main,
     description: `${bc.name}: ${(bc.deals_in ?? []).slice(0, 8).join(", ")}`,
   });
@@ -417,7 +422,7 @@ export function aboutPage(seller: SellerContext): string {
       ${aboutParagraphs(seller)
         .map((p) => `<p>${esc(p)}</p>`)
         .join("")}
-      <div class="hero-actions">${chatButton(seller, "Talk to us", "I'd like to know more about your company and machines.")} ${telLink(bc.listed_contact)}</div>
+      <div class="hero-actions">${chatButton(seller, "Talk to us", "I'd like to know more about your company and machines.", "btn brand", true)} ${telLink(bc.listed_contact)}</div>
     </div>
     <aside class="panel-box">
       <h3>Company facts</h3>
@@ -434,7 +439,7 @@ export function aboutPage(seller: SellerContext): string {
           .join("")}</ul></section>`
       : ""
   }
-  ${categories.length ? `<section><div class="section-head"><h2>Explore our range</h2><a href="${esc(`${b}/products`)}">All products →</a></div>${grid(categories.slice(0, 8).map((c) => categoryCard(seller, c)), "cats-grid")}</section>` : ""}
+  ${categories.length ? `<section><div class="section-head"><h2>Explore our range</h2><a href="${esc(`${b}/products`)}">All products →</a></div><div class="cats">${categories.slice(0, 8).map((c) => categoryCard(seller, c)).join("")}</div></section>` : ""}
   ${contactBlock(seller)}`;
   return sellerPage(seller, {
     title: `About Us | ${seller.config.name}`,
@@ -483,7 +488,7 @@ export function contactPage(seller: SellerContext): string {
     <div class="panel-box">
       <h2>Send an enquiry</h2>
       <p>Our assistant answers questions about our machines straight away. To get a quote, share your requirement and your mobile number, confirm it with an OTP, and our team will call you back.</p>
-      <div class="hero-actions">${chatButton(seller, "Start an enquiry", "I'd like to send an enquiry.")}</div>
+      <div class="hero-actions">${chatButton(seller, "Start an enquiry", "I'd like to send an enquiry.", "btn brand", true)}</div>
     </div>
     <div class="panel-box">
       <h2>Reach us</h2>
@@ -493,7 +498,7 @@ export function contactPage(seller: SellerContext): string {
         ${address ? `<dt>Address</dt><dd>${esc(address)}</dd>` : ""}
         ${bc.listed_contact ? `<dt>Phone</dt><dd><a href="tel:${esc(String(bc.listed_contact).replace(/[^\d+]/g, ""))}">${esc(bc.listed_contact)}</a></dd>` : ""}
       </dl>
-      ${mapQuery ? `<a class="btn ghost" href="https://www.google.com/maps/search/?api=1&amp;query=${esc(encodeURIComponent(mapQuery))}" rel="noopener" target="_blank">Open in Google Maps</a>` : ""}
+      ${mapQuery ? `<a class="btn" href="https://www.google.com/maps/search/?api=1&amp;query=${esc(encodeURIComponent(mapQuery))}" rel="noopener" target="_blank">Open in Google Maps</a>` : ""}
     </div>
   </section>`;
   return sellerPage(seller, {
@@ -510,7 +515,7 @@ function sidebar(seller: SellerContext, current?: string): string {
   if (!cats.length) return "";
   return `<aside class="sidebar"><h3>Categories</h3><ul class="plain">${cats
     .map((c) => `<li><a href="${esc(`${base(seller)}/c/${c.slug}`)}"${c.slug === current ? ' aria-current="page"' : ""}>${esc(c.title)}</a></li>`)
-    .join("")}</ul><div class="side-cta">${chatButton(seller, "Need help choosing?", "Can you help me choose the right machine?", "btn small")}</div></aside>`;
+    .join("")}</ul><div class="side-cta">${chatButton(seller, "Need help choosing?", "Can you help me choose the right machine?", "btn brand small")}</div></aside>`;
 }
 
 function paragraphs(text: string): string {
@@ -533,7 +538,7 @@ export function categoryPage(seller: SellerContext, category: CatalogueEntry): s
       <h1>${esc(category.title)}</h1>
       ${intro ? paragraphs(intro) : ""}
       ${category.features.length ? `<ul class="ticks">${category.features.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : ""}
-      <div class="hero-actions">${chatButton(seller, "Ask about these machines", `I'm interested in ${category.title}.`)} ${telLink(seller.kb.businessCard.listed_contact)}</div>
+      <div class="hero-actions">${chatButton(seller, "Ask about these machines", `I'm interested in ${category.title}.`, "btn brand", true)} ${telLink(seller.kb.businessCard.listed_contact)}</div>
     </div>
   </section>
   <div class="with-sidebar">
@@ -595,8 +600,8 @@ export function productPage(seller: SellerContext, product: CatalogueEntry): str
       }
       ${specs.length ? `<div class="spec-chips">${specs.slice(0, 4).map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("")}</div>` : ""}
       <div class="hero-actions">
-        ${chatButton(seller, "Get the best quote", `I'd like a quote for the ${product.title}.`)}
-        ${chatButton(seller, "Ask a question", `I have a question about the ${product.title}.`, "btn ghost")}
+        ${chatButton(seller, "Get the best quote", `I'd like a quote for the ${product.title}.`, "btn brand")}
+        ${chatButton(seller, "Ask a question", `I have a question about the ${product.title}.`, "btn", true)}
       </div>
       <p class="muted small">${seller.kb.businessCard.listed_contact ? `Or call ${telLink(seller.kb.businessCard.listed_contact, "")} · ` : ""}<a href="${esc(safeUrl(product.url) ?? "#")}" rel="noopener">View on official site</a></p>
     </div>
@@ -625,7 +630,7 @@ export function searchPage(seller: SellerContext, query: string): string {
   ${
     results.length
       ? grid(results.map((r) => (r.kind === "product" ? productCard(seller, r) : categoryCard(seller, r))))
-      : `<p class="muted">${query.trim() ? "Nothing matched." : "Type what you're looking for."} Our assistant can help: ${chatButton(seller, "Ask the assistant", query.trim() ? `I'm looking for ${query.trim()}.` : undefined, "btn small")}</p>`
+      : `<p class="muted">${query.trim() ? "Nothing matched." : "Type what you're looking for."} Our assistant can help: ${chatButton(seller, "Ask the assistant", query.trim() ? `I'm looking for ${query.trim()}.` : undefined, "btn brand small")}</p>`
   }`;
   return sellerPage(seller, { title: `Search | ${seller.config.name}`, main, canonical: null });
 }
