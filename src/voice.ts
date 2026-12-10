@@ -73,6 +73,8 @@ export interface VoiceDeps {
 const VOICE_SESSION_RE = /^[A-Za-z0-9_-]{16,64}$/;
 /** The line the agent's system prompt carries; ElevenLabs fills `{{session_id}}` from the page's dynamic variable. */
 export const VOICE_PROMPT_LINE = "Call id: {{session_id}}";
+/** The call's opening: says it is the seller's AI assistant and asks the need first (the mobile comes at the end). */
+export const voiceGreeting = (sellerName: string) => `Namaste! I'm the AI assistant for ${sellerName}. Which product are you looking for?`;
 const CALL_ID_RE = /call id:?\s*([A-Za-z0-9_-]{16,64})(?![A-Za-z0-9_-])/i;
 
 /**
@@ -262,7 +264,7 @@ export function mountVoice(app: Express, d: VoiceDeps) {
 
       // The call's opening, when the agent has no first message of its own.
       if (!raw) {
-        say(`Welcome to ${seller.config.name}. Please tell me your 10-digit mobile number to get started.`);
+        say(voiceGreeting(seller.config.name));
         return finish();
       }
       // ElevenLabs asked again for words already answered (a retry): say the same reply, run nothing.

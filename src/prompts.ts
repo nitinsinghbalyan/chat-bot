@@ -16,6 +16,11 @@ export function sharedGuardrails(): string {
   return readPrompt("guardrails.md").trim();
 }
 
+/** The rules for a voice call (prompts/voice.md): need first, the mobile at the end without an OTP, spoken style, listed prices. */
+export function voiceRules(): string {
+  return readPrompt("voice.md").trim();
+}
+
 /** The common system prompt template (prompts/system.md), shared by every seller. */
 export function defaultSystemTemplate(): string {
   return readPrompt("system.md");

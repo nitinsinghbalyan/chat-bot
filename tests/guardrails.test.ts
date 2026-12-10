@@ -77,6 +77,13 @@ describe("checkSentence", () => {
     ["GST is 18% extra.", "G8_tax"],
     ["The price is inclusive of GST.", "G8_tax"],
     ["What sheet thickness do you need?", null],
+    // Discounts are the seller's call (G1), on voice calls too.
+    ["We can give you a 10% discount.", "G1_price"],
+    ["You'll get 5 percent off on bulk orders.", "G1_price"],
+    ["Bulk order par discount de denge.", "G1_price"],
+    ["We will match the competitor's price.", "G1_price"],
+    ["I can't promise a discount; our team will discuss it with you.", null],
+    ["Our team will discuss any discount with you.", null],
   ])("%s -> %s", (sentence, rule) => {
     expect(checkSentence(sentence, ctx)).toBe(rule);
   });

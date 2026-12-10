@@ -35,7 +35,8 @@ chat-bot/
 ├── prompts/                   Shipped defaults for the common prompts (admin edits override; newer defaults auto-apply on deploy)
 │   ├── system.md              Common system prompt template: role, journey (mobile → OTP → name → ISQs → summary), sources incl. policy card, tools, trusted tags
 │   ├── guardrails.md          The 9 guardrails G1–G9 (price, grounding, phones, OTP, …)
-│   └── user.md                Per-turn wrapper text added to each buyer message
+│   ├── user.md                Per-turn wrapper text added to each buyer message
+│   └── voice.md               Voice call rules (need first, mobile without OTP, spoken style, listed price), sent with each call turn
 │
 ├── kb/sellers/<slug>/         Repo sellers (admin sellers live on the data disk instead)
 │   └── jayshree-machinetools/

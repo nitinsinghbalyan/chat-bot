@@ -219,7 +219,7 @@ describe("closing steps (after the spec questions)", () => {
 
   it("skips the firm name for an individual buyer and greets after login", () => {
     const { session, run } = steps();
-    expect(describeLeadStatus(session.lead)).toContain("welcome them to our company by name and ask for their name");
+    expect(describeLeadStatus(session.lead)).toContain("welcome them to our company (say its name) and ask for their name");
     run("save_lead", { ...empty, complete: false });
     expect(describeLeadStatus(session.lead)).toContain("Next, ask the quantity");
     const r = run("save_lead", { ...empty, quantity: "1", buyer_type: "Individual", timeframe: "Immediately", city: "Pune", complete: true });
@@ -287,5 +287,73 @@ describe("completion guard (the server decides when the enquiry is complete)", (
     run2("send_otp", { mobile: "9876543210" });
     run2("verify_otp", { otp: "12345" });
     expect(run2("save_lead", { ...hing, product: "Green tea", specs: [], complete: true }).ui?.summary).toBeTruthy();
+  });
+});
+
+describe("voice call flow: need first, mobile at the end without an OTP", () => {
+  function voiceSetup() {
+    const s = setup();
+    s.session.lead.channel = "voice";
+    return s;
+  }
+  const empty = { name: "", product: "", specs: [], requirements: "", quantity: "", buyer_type: "", firm: "", timeframe: "", city: "", complete: false };
+
+  it("asks the need first and never asks for the mobile or an OTP before the product", () => {
+    const { session } = voiceSetup();
+    const status = describeLeadStatus(session.lead);
+    expect(status).toContain("no login or OTP");
+    expect(status).toContain("ask what they are looking for");
+    expect(status).not.toMatch(/reply only with a short request for their 10-digit mobile/);
+  });
+
+  it("keeps the enquiry in the call until the name and mobile are in, then saves it unverified", () => {
+    const { session, leads, run } = voiceSetup();
+    let r = run("save_lead", { ...empty, product: "CNC Press Brake", requirements: "Use: acid plant", quantity: "2 pieces" });
+    expect(r.isError).toBe(false);
+    expect(r.content).toContain("Noted for this call");
+    expect(leads).toHaveLength(0);
+    expect(session.lead.stage).toBe("none");
+    // The closing steps come first, then the name, then the mobile.
+    r = run("save_lead", { ...empty, buyer_type: "Individual", timeframe: "Within a month", city: "Pune" });
+    expect(r.content).toContain("their name");
+    r = run("save_lead", { ...empty, name: "Ramesh" });
+    expect(r.content).toContain("call save_mobile");
+    expect(leads).toHaveLength(0);
+    // A summary is refused until the mobile is in.
+    r = run("save_lead", { ...empty, name: "Ramesh", complete: true });
+    expect(r.content).toContain("not complete yet");
+    expect(r.content).toContain("mobile number");
+    expect(r.ui).toBeUndefined();
+    // No OTP on a call.
+    expect(run("send_otp", { mobile: "9876543210" }).isError).toBe(true);
+    expect(run("save_mobile", { mobile: "12345" }).isError).toBe(true);
+    r = run("save_mobile", { mobile: "98765 43210" });
+    expect(r.isError).toBe(false);
+    expect(r.content).toContain("98765 43210");
+    expect(session.lead.stage).toBe("captured");
+    expect(leads).toHaveLength(1);
+    expect(leads[0]).toMatchObject({ mobile: "9876543210", name: "Ramesh", product: "CNC Press Brake", requirements: "Use: acid plant", quantity: "2 pieces", city: "Pune", mobileVerified: false, update: true });
+    // Now the summary shows, with the masked mobile.
+    r = run("save_lead", { ...empty, name: "Ramesh", complete: true });
+    expect(r.ui?.summary?.rows).toContainEqual({ label: "Mobile", value: "xxxxxx3210" });
+    expect(leads.at(-1)).toMatchObject({ mobileVerified: false, requirements: "Use: acid plant" });
+    // A corrected number is saved again.
+    run("save_mobile", { mobile: "9876500000" });
+    expect(leads.at(-1)).toMatchObject({ mobile: "9876500000", mobileVerified: false });
+  });
+
+  it("takes a mobile said early and asks the name later", () => {
+    const { session, leads, run } = voiceSetup();
+    run("save_mobile", { mobile: "9876543210" });
+    expect(session.lead.stage).toBe("none");
+    expect(leads).toHaveLength(0);
+    run("save_lead", { ...empty, name: "Sita", product: "CNC Press Brake", quantity: "1", buyer_type: "Individual", timeframe: "Immediately", city: "Surat" });
+    expect(session.lead.stage).toBe("captured");
+    expect(leads[0]).toMatchObject({ name: "Sita", mobile: "9876543210", mobileVerified: false });
+  });
+
+  it("is chat-only for save_mobile", () => {
+    const { run } = setup();
+    expect(run("save_mobile", { mobile: "9876543210" }).isError).toBe(true);
   });
 });

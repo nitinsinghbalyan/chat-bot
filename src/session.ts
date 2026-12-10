@@ -15,6 +15,8 @@ export interface EnquiryDetails {
   timeframe?: string;
   /** The delivery city. */
   city?: string;
+  /** The spec answers and other notes as the lead's requirements text, as last saved. */
+  requirements?: string;
 }
 
 export interface LeadState {
@@ -43,6 +45,10 @@ export interface LeadState {
   buyerId?: string;
   /** True once a lead row exists. A chat opened with a verified buyer is "captured" before its first save_lead. */
   saved?: boolean;
+  /** "voice" on a live call: need first, the mobile asked at the end and saved without an OTP. */
+  channel?: "voice";
+  /** True when the mobile was taken on a call without an OTP (the lead shows it as not verified). */
+  mobileUnverified?: boolean;
   // ---- Jev reply engine (src/jevEngine.ts) ----
   /** What the bot asked last, so the next message is read as its answer. */
   pendingStep?: PendingStep;

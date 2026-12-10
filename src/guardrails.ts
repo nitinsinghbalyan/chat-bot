@@ -160,6 +160,15 @@ const TAX_RE = [
   /\b(?:gst|taxes|tax)\b\s*(?:is|are|will be)?\s*(?:included|extra|inclusive|exclusive|additional|applicable|charged)\b/i,
 ];
 
+/** A discount offered or promised (G1): "10% off", "5 percent discount", "we can give you a discount", "discount de denge". */
+const DISCOUNT_RE = [
+  /\b\d+(?:\.\d+)?\s*(?:%|percent|per cent|pratishat)\s*(?:off|discount|less|kam|chhoot|chhut|chut)\b/i,
+  /\b(?:discount|chhoot|chhut|chut|rebate)\b[^.!?\n]{0,30}\b\d+(?:\.\d+)?\s*(?:%|percent|per cent)/i,
+  /\b(?:can|will|we'?ll|shall|could|happy to)\s+(?:give|offer|provide|extend|arrange)\s+(?:you\s+)?(?:a\s+|some\s+|special\s+|extra\s+)*(?:discount|rebate|concession)\b/i,
+  /\b(?:discount|chhoot|chhut)\s+(?:de\s+(?:denge|dege|sakte|dunga|doonga)|mil\s+(?:jayega|jaega|jaayega|sakta))\b/i,
+  /\b(?:match|beat)\s+(?:the\s+|their\s+|any\s+|a\s+)?(?:competitor'?s?\s+)?(?:price|rate|quote|offer)\b/i,
+];
+
 const PAYMENT_ASK_RE = /\b(share|send|provide|give|enter|pay|transfer)\b[^.!?\n]{0,30}\b(upi|bank|account number|ifsc|gstin|gst number|pan|aadhaa?r|card|advance|payment)\b/i;
 const NEGATION_RE = /\b(don'?t|do not|no need|not need|never|won'?t|can'?t|cannot|unable|not required|please avoid)\b/i;
 
@@ -184,6 +193,7 @@ function hostAllowed(url: string, domains: string[]): boolean {
 export function checkSentence(sentence: string, ctx: OutputContext, allowedAmounts = ctx.allowedPrices.flatMap(extractAmounts)): RuleId | null {
   const amounts = extractAmounts(sentence);
   if (amounts.some((a) => !isAllowedPrice(a, allowedAmounts))) return "G1_price";
+  if (DISCOUNT_RE.some((re) => re.test(sentence)) && !NEGATION_RE.test(sentence)) return "G1_price";
   if (FREIGHT_RE.some((re) => re.test(sentence))) return "G2_freight";
   if (TAX_RE.some((re) => re.test(sentence))) return "G8_tax";
   if (DELIVERY_RE.some((re) => re.test(sentence))) return "G6_delivery";
@@ -221,6 +231,11 @@ export class OutputFilter {
 
   constructor(private ctx: OutputContext) {
     this.allowedAmounts = ctx.allowedPrices.flatMap(extractAmounts);
+  }
+
+  /** Allows one more phone number from now on (the buyer's own, saved mid-turn on a call). */
+  allowPhone(digits: string) {
+    if (!this.ctx.allowedPhones.includes(digits)) this.ctx.allowedPhones = [...this.ctx.allowedPhones, digits];
   }
 
   /** Feed a text delta; returns text that is safe to emit now. */
