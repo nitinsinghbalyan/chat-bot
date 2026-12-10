@@ -366,7 +366,9 @@ export function mergeDetails(prev: EnquiryDetails | undefined, input: SaveLeadIn
  * null when all are known: quantity (in the card's selling unit), individual or business, the firm
  * name for a business, the time frame, the delivery city. Any answer counts ("not sure" included).
  */
-export function closingStep(d: EnquiryDetails, unit?: string): string | null {
+export function closingStep(d: EnquiryDetails, unit?: string, opts: { askUse?: boolean } = {}): string | null {
+  // On a call the use (application or industry) is asked before the quantity, as the concept note's journey does.
+  if (opts.askUse && !d.application) return "what they will use it for (the application or industry): ask it in words without buttons, and save it as application";
   if (!d.quantity) return `the quantity: ask how many they need${unit ? ` (in ${unit}s)` : ""}, in words without buttons`;
   if (!d.buyerType) return `whether they are buying as an individual or for a business: ask it with show_options ${BUYER_TYPE_OPTIONS.map((o) => `"${o}"`).join(" and ")}`;
   if (buyerKind(d.buyerType) === "business" && !d.firm) return "their firm or company name: ask it in words without buttons";
@@ -420,7 +422,7 @@ function notComplete(lead: LeadState, src: IsqSource | null, product: string): s
     const how = next.options.length ? `options: ${next.options.join(" / ")}; ask it with show_options` : "no buttons: ask it in words";
     return `still to ask: ${next.question} (${how})${rest.length ? ` and then ${rest.map((q) => q.question).join(", ")}` : ""}, then the quantity, individual or business, the time frame and the delivery city. Ask one question per message and call save_lead with complete set to true only after the delivery city.`;
   }
-  const step = closingStep(lead.details ?? {}, plan?.unit) ?? contactStep(lead);
+  const step = closingStep(lead.details ?? {}, plan?.unit, { askUse: lead.channel === "voice" }) ?? contactStep(lead);
   const last = lead.channel === "voice" ? "the mobile number is saved" : "the delivery city";
   return step ? `still to ask: ${step}. Ask one question per message and call save_lead with complete set to true only after ${last}.` : null;
 }
@@ -431,7 +433,7 @@ function nextAsk(lead: LeadState, src: IsqSource | null | undefined): string | n
   if (!d.product && !lead.category && !lead.cardId) return "ask what they are looking for (the product), in words";
   const plan = src ? currentPlan(lead, src) : null;
   if (pendingQuestions(lead, plan).length) return "the next specification question in <spec_questions>";
-  return closingStep(d, plan?.unit) ?? contactStep(lead);
+  return closingStep(d, plan?.unit, { askUse: lead.channel === "voice" }) ?? contactStep(lead);
 }
 
 /**
