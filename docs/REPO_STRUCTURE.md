@@ -100,6 +100,7 @@ chat-bot/
 │   ├── tracing.ts       ~580  Langfuse (OTLP): one trace per buyer message, session <seller>:<chatId>, cost score, test button
 │   ├── admin.ts        ~1540  /admin pages: sellers list, seller page (KB, extra files, mapping, catalogue, keys, persona), add seller, crawls, common prompts, FAQ, leads, versions
 │   ├── adminChats.ts   ~260  /admin/chats: every chat (tags website / embedded / Bot API / test run), a run's comparison tables + CSV, one chat with its calls and picks, run import
+│   ├── adminLeadManager.ts ~330  /admin/sellers/<slug>/lead-manager: Lead Manager preview (inbox + actionable leads, one lead after the call, agent settings, sample-data journey screens)
 │   ├── chatImport.ts    ~110  Imports a simulator run folder (turns.jsonl + conversations.jsonl) into the chats log
 │   ├── runReport.ts     ~250  Per-call tokens/latency/cost and word rules vs Jev vs Haiku accuracy (admin Chats page + sim:report)
 │   ├── productMatch.ts   ~35  Does a product label name the expected (focus) product?
