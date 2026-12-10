@@ -15,7 +15,8 @@
     "kb:check": "tsx scripts/kb-check.ts",
     "retrieval:eval": "tsx scripts/retrieval-eval.ts",
     "simulate": "tsx scripts/simulate.ts",
-    "sim:report": "tsx scripts/sim-report.ts"
+    "sim:report": "tsx scripts/sim-report.ts",
+    "voice:sim": "tsx scripts/voice-sim.ts"
   },
   "engines": {
     "node": "22.x"

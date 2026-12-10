@@ -240,6 +240,20 @@ describe("the voice channel", () => {
     db.setSetting(voicePriceSetting(ALPHA), "");
   });
 
+  it("answers the same words said again in a new turn (a second 'haan'), and replays only a retry", async () => {
+    const call = new FakeElevenLabs(completions(), live.key, "sess-voice-000000007");
+    script.push(text("Automatic chahiye?"), text("Aur CNC chahiye?"));
+    await call.turn("haan");
+    const before = requests.length;
+    const r = await call.turn("haan");
+    expect(requests.length).toBe(before + 1);
+    expect(r.reply).toBe("Aur CNC chahiye?");
+    // A retry of that turn (no new buyer message) replays it without a model call.
+    call.messages.pop();
+    expect((await call.turn(undefined)).reply).toBe("Aur CNC chahiye?");
+    expect(requests.length).toBe(before + 1);
+  });
+
   it("says a short filler when the first words are slow", async () => {
     const call = new FakeElevenLabs(completions(), live.key, "sess-voice-000000005");
     script.push({ ...text("Please tell me your mobile number."), delayMs: 200 });

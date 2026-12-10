@@ -23,7 +23,7 @@ Every call is in `/admin/chats` under **Voice call**, and in Langfuse with the t
 The call rules are in `prompts/voice.md` (sent with every turn of a call). They follow the *Voice AI Sales Agent* concept note (Journey 1).
 
 - **Opening:** "Namaste! I'm the AI assistant for <seller>. Which product are you looking for?" (the agent's first message; the server says the same when the agent has none).
-- **Need first, no OTP:** the call goes product → its spec questions (at most 5, must-ask first) → use/application → quantity → individual or business (+ firm) → time frame → delivery city → **name** → **mobile**. The bot saves the mobile with `save_mobile` (no OTP) and reads it back in two groups of digits. The lead is saved as soon as the name and mobile are in, marked **Call, no OTP** in Leads (`mobileVerified` = no in the CSV). The server refuses the summary until the mobile is saved.
+- **Need first, no OTP:** the call goes product → its spec questions (at most 5, must-ask first) → use/application (a server step on calls) → quantity → individual or business (+ firm) → time frame → delivery city → **name** → **mobile**. The bot saves the mobile with `save_mobile` (no OTP) and reads it back in two groups of digits. The lead is saved as soon as the name and mobile are in, marked **Call, no OTP** in Leads (`mobileVerified` = no in the CSV). The server refuses the summary until the mobile is saved.
   - Numbers said as words ("nine eight seven…", "ek do teen…", "double five") are read as digits, also in Hindi script ("नौ आठ सात…", "डबल पांच", "९८७६…") for an agent set to Hindi.
 - **Spoken style:** 1–2 short sentences, Hinglish in Roman script for Hindi speakers, read-backs of quantity and key sizes ("Paanch hazaar pieces, 75 mm. Sahi hai?"), the summary read in one sentence, one clarifying question for a vague ask.
 - **Price:** on a call only, the bot may say a product's **listed rate as indicative** ("listed at ₹ 4,50,000 per piece; it's indicative, our team confirms the final quote").
@@ -50,6 +50,16 @@ From the concept note's smart capabilities, in `prompts/system.md` ("Handling th
 | Notes for the team | `language` and a one- or two-sentence `call_summary` with the summary |
 
 Leads shows these under each lead's requirements (Use, Also, Asked for, Call back, Couldn't answer, Summary, a Call badge), and the CSV has a column for each.
+
+## Test calls without a phone (voice simulator)
+
+`npm run voice:sim` plays scripted calls against a running bot's voice endpoint, the way ElevenLabs sends them (the whole call each turn, the `Call id` line), one per scenario in `sim/voice-scenarios.json`. Each scenario checks one capability: the Hinglish and English journeys (need first, no OTP, mobile read back, summary, call-back slots), price, discount, freight and delivery asks, a vague ask, a job seeker, a sales pitch, a product not listed, a question the sources can't answer, a buyer who won't give a mobile, and "are you a person?".
+
+```
+BOT_KEY=<a Test key of the seller> npm run voice:sim -- --base https://<host> --seller <slug> --product "<a product it sells>" [--scenario price] [--out runs/voice.json]
+```
+
+The buyer is scripted (no Anthropic key needed) and answers the bot's last question by simple rules. Use a **Test** key: its leads are test leads. `--out` saves every transcript.
 
 ## Set up a seller (first: Chemi Protect Engineers)
 

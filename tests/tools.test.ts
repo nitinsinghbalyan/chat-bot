@@ -311,6 +311,9 @@ describe("voice call flow: need first, mobile at the end without an OTP", () => 
     let r = run("save_lead", { ...empty, product: "CNC Press Brake", requirements: "Use: acid plant", quantity: "2 pieces" });
     expect(r.isError).toBe(false);
     expect(r.content).toContain("Noted for this call");
+    // On a call the use is asked before the closing steps.
+    expect(r.content).toContain("what they will use it for");
+    run("save_lead", { ...empty, application: "Acid plant" });
     expect(leads).toHaveLength(0);
     expect(session.lead.stage).toBe("none");
     // The closing steps come first, then the name, then the mobile.

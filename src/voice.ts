@@ -42,6 +42,8 @@ export interface VoiceUi {
 /** Kept on the session's lead (persisted with it): which buyer words were answered, and the last reply. */
 interface VoiceState {
   lastUserText?: string;
+  /** How many buyer messages the call had when lastUserText was answered: a retry has the same count. */
+  lastUserCount?: number;
   lastReply?: string;
   ui?: VoiceUi;
 }
@@ -251,8 +253,10 @@ export function mountVoice(app: Express, d: VoiceDeps) {
     async function answer() {
       const session = d.sessions.get(seller.config.slug, internalId);
       const voice = ((session.lead as { voice?: VoiceState }).voice ??= {});
-      const hinglish = session.lead.language === "hinglish";
+      const lang = session.lead.details?.language ?? session.lead.language;
+      const hinglish = lang === "hinglish" || lang === "hindi";
       const raw = trailingUserText(body.messages);
+      const userCount = Array.isArray(body.messages) ? (body.messages as Array<{ role?: string }>).filter((m) => m?.role === "user").length : 0;
       let spoken = "";
       const out = stream ? sseWriter(res, model) : null;
       const say = (t: string) => {
@@ -271,7 +275,8 @@ export function mountVoice(app: Express, d: VoiceDeps) {
         return finish();
       }
       // ElevenLabs asked again for words already answered (a retry): say the same reply, run nothing.
-      if (voice.lastUserText === raw && voice.lastReply) {
+      // (The same words in a new turn, like a second "haan", are a new answer: the call has one more buyer message.)
+      if (voice.lastUserText === raw && voice.lastUserCount === userCount && voice.lastReply) {
         say(voice.lastReply);
         return finish();
       }
@@ -300,10 +305,12 @@ export function mountVoice(app: Express, d: VoiceDeps) {
           },
         });
         clearTimeout(filler);
-        const options = spokenOptions(result.text, result.askFor ? [] : result.chips, s.lead.language === "hinglish");
+        const sLang = s.lead.details?.language ?? s.lead.language;
+        const options = spokenOptions(result.text, result.askFor ? [] : result.chips, sLang === "hinglish" || sLang === "hindi");
         if (options) say(`${/\s$/.test(spoken) ? "" : " "}${options}`);
         const v = ((s.lead as { voice?: VoiceState }).voice ??= {});
         v.lastUserText = raw;
+        v.lastUserCount = userCount;
         v.lastReply = spoken;
         v.ui = {
           turn: s.turns,
