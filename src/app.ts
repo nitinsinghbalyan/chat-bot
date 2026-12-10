@@ -3,7 +3,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { runTurn, type TurnResult } from "./claude.js";
 import { engineSetting, isReplyEngine, runJevTurn, type ReplyEngine } from "./jevEngine.js";
-import { mountVoice } from "./voice.js";
+import { mountVoice, voiceAgentSetting } from "./voice.js";
 import { buildCommit, config, paths } from "./config.js";
 import { hashBotKey, looksLikeBotKey } from "./botKeys.js";
 import type { CatalogueEntry } from "./crawler.js";
@@ -169,6 +169,8 @@ export function createApp(deps: AppDeps) {
       build,
       model: config.BOT_MODEL,
       jev: { mode: jev.mode(), key: jev.hasKey, model: jev.model },
+      // Whether calls can start: the ElevenLabs key is set (never its value), and which sellers have an agent id.
+      voice: { key: !!(deps.elevenLabsApiKey ?? config.ELEVENLABS_API_KEY), agents: sellers.list().filter((s) => !!db.getSetting(voiceAgentSetting(s.config.slug))).map((s) => s.config.slug) },
       tracing: (({ state, host, version, exports, spansExported, exportErrors, lastExportAt, lastExportOk }) => ({
         state,
         host,

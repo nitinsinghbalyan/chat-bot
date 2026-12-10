@@ -232,9 +232,12 @@ describe("the voice channel", () => {
 
   it("starts a call from the seller's page with a signed URL, once the seller has an agent", async () => {
     expect((await (await fetch(`${base}/api/voice/${ALPHA}`)).json()).enabled).toBe(false);
+    expect((await (await fetch(`${base}/health`)).json()).voice).toEqual({ key: true, agents: [] });
     expect((await fetch(`${base}/api/voice/${ALPHA}/session`, { method: "POST" })).status).toBe(404);
     db.setSetting(voiceAgentSetting(ALPHA), "agent_x");
     expect((await (await fetch(`${base}/api/voice/${ALPHA}`)).json()).enabled).toBe(true);
+    // /health says whether calls can start, without the key itself.
+    expect((await (await fetch(`${base}/health`)).json()).voice).toEqual({ key: true, agents: [ALPHA] });
     const r = await fetch(`${base}/api/voice/${ALPHA}/session`, { method: "POST" });
     const body = await r.json();
     expect(body.signedUrl).toMatch(/^wss:\/\/api\.elevenlabs\.io\//);
