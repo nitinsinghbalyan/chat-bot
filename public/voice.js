@@ -136,6 +136,18 @@
     logEl.scrollTop = logEl.scrollHeight;
   }
 
+  /** Why a call ended (not by the buyer), so the server log shows it. */
+  function report(d) {
+    try {
+      fetch(API + "/api/voice/" + encodeURIComponent(slug) + "/ended", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: sessionId, reason: d.reason, message: d.message || "", closeCode: d.closeCode || 0, closeReason: d.closeReason || "", context: (d.context && (d.context.reason || d.context.type)) || "" }),
+        keepalive: true,
+      }).catch(function () {});
+    } catch (e) {}
+  }
+
   function loadSdk() {
     if (window.ElevenLabsClient) return Promise.resolve(window.ElevenLabsClient);
     return new Promise(function (resolve, reject) {
@@ -176,14 +188,19 @@
         return loadSdk().then(function (sdk) {
           return sdk.Conversation.startSession({
             signedUrl: s.signedUrl,
-            customLlmExtraBody: { sessionId: s.sessionId, seller: slug },
+            // No customLlmExtraBody: ElevenLabs closes the call when the agent doesn't allow that override.
             // Fills "Call id: {{session_id}}" in the agent's system prompt, so each turn names its call.
             dynamicVariables: { session_id: s.sessionId },
             onConnect: function () {
               setStatus("Connected · listening", true);
               startPolling();
             },
-            onDisconnect: function () {
+            onDisconnect: function (d) {
+              var why = d && d.reason !== "user" ? (d.message || d.closeReason || (d.context && d.context.reason) || "") : "";
+              if (d && d.reason !== "user") {
+                if (why) line("note", "The call ended: " + why);
+                report(d);
+              }
               ended("Call ended");
             },
             onError: function (msg) {

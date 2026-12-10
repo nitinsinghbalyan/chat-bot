@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import type Anthropic from "@anthropic-ai/sdk";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { generateBotKey } from "../src/botKeys.js";
 import { ChatDb } from "../src/db.js";
@@ -243,6 +243,12 @@ describe("the voice channel", () => {
     expect(body.signedUrl).toMatch(/^wss:\/\/api\.elevenlabs\.io\//);
     expect(body.sessionId).toMatch(/^[A-Za-z0-9_-]{24}$/);
     expect(signedUrlCalls.at(-1)).toEqual({ url: "https://api.elevenlabs.io/v1/convai/conversation/get-signed-url?agent_id=agent_x", key: "el-test-key" });
+    // A call that ElevenLabs ended is reported to the log.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const ended = await fetch(`${base}/api/voice/${ALPHA}/ended`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason: "error", closeCode: 1008, closeReason: "Override not allowed\nx" }) });
+    expect(ended.status).toBe(204);
+    expect(warn.mock.calls.at(-1)?.[0]).toBe(`[voice] call ended for ${ALPHA}: reason=error code=1008 Override not allowed x`);
+    warn.mockRestore();
     // The SDK's browser build is served from here.
     const sdk = await fetch(`${base}/vendor/elevenlabs-client.js`);
     expect(sdk.status).toBe(200);
