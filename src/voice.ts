@@ -7,11 +7,12 @@
  *   streamed as SSE. ElevenLabs sends the whole conversation each turn; the buyer's newest words
  *   become one bot turn in the session the page named (the system prompt's `Call id: {{session_id}}`, or `elevenlabs_extra_body.sessionId`).
  *   Authenticated with one of the seller's bot keys (sent by ElevenLabs as a Bearer token).
- * - `GET /api/voice/:slug`: whether the seller has voice (for the page's "Talk to us" button).
+ * - `GET /api/voice/:slug`: whether the seller has voice (for the chat widget's call button).
  * - `POST /api/voice/:slug/session`: a signed call URL from ElevenLabs (the agent stays private) and
- *   a fresh session id.
- * - `GET /api/voice/:slug/ui`: the latest turn's buttons, product cards and summary, shown beside
- *   the call (a tapped button is sent back through the call as the buyer's answer).
+ *   a fresh call id. With the widget's `chatSessionId`, the call runs in that chat: the same history,
+ *   lead and knowledge, and its turns show in the chat thread.
+ * - `GET /api/voice/:slug/ui`: the latest turn's written reply, buttons, cards and summary, which the
+ *   widget puts in the chat thread (a tapped button is sent back through the call as the buyer's answer).
  */
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
@@ -29,11 +30,13 @@ export const voiceAgentSetting = (slug: string) => `voice_agent:${slug}`;
 /** The model id to set on the ElevenLabs agent's Custom LLM (any value works; this one is documented). */
 export const VOICE_MODEL_ID = "seller-bot";
 
-/** What the page shows beside the call for the latest turn. */
+/** What the chat widget adds to the thread for the call's latest turn. */
 export interface VoiceUi {
   turn: number;
+  /** The reply as written (the call heard it spoken, with the options read out). */
+  reply: string;
   chips: string[];
-  cards: Array<{ type: string; title: string; url: string; thumb?: string | null; subtitle?: string }>;
+  cards: Array<{ type: string; title: string; url: string; thumb?: string | null; subtitle?: string; embed?: string | null }>;
   summary?: TurnResult["summary"];
   askFor: TurnResult["askFor"];
   leadStage: string;
@@ -41,6 +44,8 @@ export interface VoiceUi {
 
 /** Kept on the session's lead (persisted with it): which buyer words were answered, and the last reply. */
 interface VoiceState {
+  /** The call this state belongs to: a chat can have several calls, each starts fresh. */
+  callId?: string;
   lastUserText?: string;
   /** How many buyer messages the call had when lastUserText was answered: a retry has the same count. */
   lastUserCount?: number;
@@ -73,6 +78,10 @@ export interface VoiceDeps {
 }
 
 const VOICE_SESSION_RE = /^[A-Za-z0-9_-]{16,64}$/;
+/** A chat widget's session id (as /api/chat accepts it). */
+const CHAT_SESSION_RE = /^[A-Za-z0-9_-]{8,64}$/;
+/** How long a call id keeps pointing at its chat (calls last minutes). */
+const CALL_TTL_MS = 3 * 60 * 60 * 1000;
 /** The line the agent's system prompt carries; ElevenLabs fills `{{session_id}}` from the page's dynamic variable. */
 export const VOICE_PROMPT_LINE = "Call id: {{session_id}}";
 /** The seller's "Say listed price on calls" switch: "off" stops listed rates on calls (default on). */
@@ -214,6 +223,14 @@ export function mountVoice(app: Express, d: VoiceDeps) {
   const agentOf = (slug: string) => d.db.getSetting(voiceAgentSetting(slug)) || null;
   const enabled = (seller: SellerContext) => !!apiKey() && !!agentOf(seller.config.slug);
   const queues = new Map<string, Promise<unknown>>();
+  // Calls started from a chat: "<slug>:<call id>" → the chat's session id. The call id is issued here,
+  // so a page can only join the chat it already holds. In memory: after a restart a call carries on in a session of its own.
+  const calls = new Map<string, { chat: string; at: number }>();
+  const sessionOf = (slug: string, callId: string) => {
+    const c = calls.get(`${slug}:${callId}`);
+    if (c && Date.now() - c.at < CALL_TTL_MS) return c.chat;
+    return `voice-${callId}`;
+  };
   const perIp = new RateLimiter(10, 60_000);
   const endedPerIp = new RateLimiter(10, 60_000);
 
@@ -243,7 +260,7 @@ export function mountVoice(app: Express, d: VoiceDeps) {
       res.status(400).json({ error: { message: `No call id: add the line "${VOICE_PROMPT_LINE}" to the agent's system prompt, and start the call from the seller's page` } });
       return;
     }
-    const internalId = `voice-${given}`;
+    const internalId = sessionOf(seller.config.slug, given);
     const model = typeof body.model === "string" && body.model ? body.model.slice(0, 64) : VOICE_MODEL_ID;
     const stream = body.stream !== false;
     const queueKey = `${seller.config.slug}:${internalId}`;
@@ -260,7 +277,9 @@ export function mountVoice(app: Express, d: VoiceDeps) {
 
     async function answer() {
       const session = d.sessions.get(seller.config.slug, internalId);
-      const voice = ((session.lead as { voice?: VoiceState }).voice ??= {});
+      const held = (session.lead as { voice?: VoiceState }).voice;
+      // A new call in the same chat starts its own state (what was answered, the last turn's buttons).
+      const voice = held?.callId === given ? held : ((session.lead as { voice?: VoiceState }).voice = { callId: given });
       const lang = session.lead.details?.language ?? session.lead.language;
       const raw = trailingUserText(body.messages);
       // Until save_lead records the language, guess it from the caller's words (so a Hindi call's first filler is "Ji...").
@@ -318,14 +337,16 @@ export function mountVoice(app: Express, d: VoiceDeps) {
         const options = spokenOptions(result.text, result.askFor ? [] : result.chips, sLang === "hinglish" || sLang === "hindi");
         if (options) say(`${/\s$/.test(spoken) ? "" : " "}${options}`);
         const v = ((s.lead as { voice?: VoiceState }).voice ??= {});
+        v.callId = given;
         v.lastUserText = raw;
         v.lastUserCount = userCount;
         v.lastReply = spoken;
         v.ui = {
           turn: s.turns,
+          reply: result.text,
           chips: result.askFor ? [] : result.chips,
-          cards: result.cards.map((c) => ({ type: c.type, title: c.title, url: c.url, thumb: c.thumb ?? null, subtitle: c.subtitle })),
-          ...(result.summary ? { summary: result.summary } : v.ui?.summary ? { summary: v.ui.summary } : {}),
+          cards: result.cards.map((c) => ({ type: c.type, title: c.title, url: c.url, thumb: c.thumb ?? null, subtitle: c.subtitle, embed: c.embed ?? null })),
+          ...(result.summary ? { summary: result.summary } : {}),
           askFor: result.askFor,
           leadStage: s.lead.stage,
         };
@@ -357,7 +378,7 @@ export function mountVoice(app: Express, d: VoiceDeps) {
     res.json({ enabled: enabled(seller), name: seller.config.name, color: seller.config.color });
   });
 
-  app.post("/api/voice/:seller/session", async (req, res) => {
+  app.post("/api/voice/:seller/session", express.json({ limit: "2kb" }), async (req, res) => {
     const seller = sellerFor(req, res);
     if (!seller) return;
     const agentId = agentOf(seller.config.slug);
@@ -372,8 +393,15 @@ export function mountVoice(app: Express, d: VoiceDeps) {
       }
       const j = (await r.json()) as { signed_url?: string };
       if (!j.signed_url) return void res.status(502).json({ error: "The call could not be started. Please try again." });
+      const callId = randomBytes(18).toString("base64url");
+      const chat = (req.body as { chatSessionId?: unknown } | undefined)?.chatSessionId;
+      if (typeof chat === "string" && CHAT_SESSION_RE.test(chat) && !chat.startsWith("voice-")) {
+        const now = Date.now();
+        for (const [k, c] of calls) if (now - c.at > CALL_TTL_MS) calls.delete(k);
+        calls.set(`${seller.config.slug}:${callId}`, { chat, at: now });
+      }
       res.setHeader("Cache-Control", "no-store");
-      res.json({ signedUrl: j.signed_url, sessionId: randomBytes(18).toString("base64url") });
+      res.json({ signedUrl: j.signed_url, sessionId: callId });
     } catch (err) {
       console.error("[voice] signed URL failed", err);
       res.status(502).json({ error: "The call could not be started. Please try again." });
@@ -396,8 +424,10 @@ export function mountVoice(app: Express, d: VoiceDeps) {
     if (!seller) return;
     const sid = typeof req.query.sessionId === "string" ? req.query.sessionId : "";
     if (!VOICE_SESSION_RE.test(sid)) return void res.status(400).json({ error: "sessionId is required" });
-    const stored = d.db.loadSession(`${seller.config.slug}:voice-${sid}`);
-    const ui = (stored?.lead as { voice?: VoiceState } | undefined)?.voice?.ui ?? null;
+    const stored = d.db.loadSession(`${seller.config.slug}:${sessionOf(seller.config.slug, sid)}`);
+    const v = (stored?.lead as { voice?: VoiceState } | undefined)?.voice;
+    // Only this call's turns (a chat's earlier call left its own).
+    const ui = v && (v.callId === sid || (!v.callId && !calls.has(`${seller.config.slug}:${sid}`))) ? (v.ui ?? null) : null;
     res.setHeader("Cache-Control", "no-store");
     res.json({ ui });
   });

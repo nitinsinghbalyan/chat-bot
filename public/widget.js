@@ -10,6 +10,12 @@
  *   SellerChat.open("seller-slug", { message: "optional first message" })
  *   SellerChat.close()
  *   SellerChat.reset()   // start a new conversation (the header's "New chat" button does the same)
+ *   SellerChat.call("seller-slug")   // opens the chat and starts a voice call (when the seller has voice)
+ *
+ * Voice calls (docs/VOICE.md) happen inside this chat: the header's phone button starts one, the
+ * buyer's words and the bot's replies appear in the thread as they are spoken, with the same buttons,
+ * product, video and brochure cards and summary. The call runs in this chat's session, so the bot
+ * knows what was typed before, and the buyer can keep typing or tapping during the call.
  */
 (function () {
   "use strict";
@@ -25,6 +31,8 @@
   var current = null; // slug
   var state = null; // per-seller chat state
   var sending = false;
+  var voiceOn = {}; // slug -> whether the seller takes voice calls
+  var call = null; // the live call: { slug, id, conv, lastTurn, pending, ... }
 
   function storeKey(slug) {
     return "sellerChat:" + API + ":" + slug;
@@ -73,77 +81,93 @@
   document.body.appendChild(host);
   var root = host.attachShadow({ mode: "open" });
 
+  var ICON = { mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>', send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></svg>', hang: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.7 13.3a16 16 0 0 0 3.4 2.6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.4 19.4 0 0 1-3.3-2.7m-2.8-3.6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9"/><path d="M22 2 2 22"/></svg>' };
   root.innerHTML =
     "<style>" +
     ":host{all:initial}" +
-    "*{box-sizing:border-box;font-family:system-ui,-apple-system,'Segoe UI',Roboto,'Noto Sans',sans-serif}" +
+    "*{box-sizing:border-box;font-family:Inter,system-ui,-apple-system,'Segoe UI',Roboto,'Noto Sans',sans-serif}" +
     "[hidden]{display:none!important}" +
-    ".bubble{position:fixed;right:20px;bottom:20px;z-index:2147483000;width:60px;height:60px;border-radius:50%;border:0;cursor:pointer;background:var(--c);color:#fff;box-shadow:0 6px 20px rgba(0,0,0,.25);display:flex;align-items:center;justify-content:center;transition:transform .15s}" +
-    ".bubble:hover{transform:scale(1.06)}.bubble svg{width:28px;height:28px}" +
-    ".panel{position:fixed;right:20px;bottom:92px;z-index:2147483000;width:370px;max-width:calc(100vw - 32px);height:560px;max-height:calc(100vh - 120px);background:#fff;color:#1d2433;border-radius:16px;box-shadow:0 12px 40px rgba(0,0,0,.22);display:none;flex-direction:column;overflow:hidden}" +
+    ".bubble{position:fixed;right:24px;bottom:24px;z-index:2147483000;height:54px;padding:0 20px 0 9px;border:0;border-radius:999px;cursor:pointer;background:#1c1917;color:#fff;box-shadow:0 8px 24px rgba(28,25,23,.18);display:flex;align-items:center;gap:10px;font-size:14px;font-weight:500;transition:transform .15s}" +
+    ".bubble:hover{transform:translateY(-1px)}.bubble .ic{width:36px;height:36px;border-radius:50%;background:#fff;color:#1c1917;display:flex;align-items:center;justify-content:center}.bubble svg{width:18px;height:18px}" +
+    ".panel{position:fixed;right:24px;bottom:24px;z-index:2147483000;width:384px;max-width:calc(100vw - 32px);height:660px;max-height:calc(100vh - 48px);background:#fff;color:#1c1917;border:1px solid #e7e5e4;border-radius:20px;box-shadow:0 16px 48px rgba(28,25,23,.18);display:none;flex-direction:column;overflow:hidden}" +
     ".panel.open{display:flex}" +
-    ".head{background:var(--c);color:#fff;padding:14px 16px;display:flex;align-items:center;gap:10px}" +
-    ".head .t{font-weight:600;font-size:15px;flex:1;line-height:1.2}.head .s{font-size:12px;opacity:.85;font-weight:400}" +
-    ".head button{background:transparent;border:0;color:#fff;cursor:pointer;font-size:22px;line-height:1;padding:4px;border-radius:6px;display:flex;align-items:center}" +
+    ".head{background:var(--c);color:#fff;padding:14px 10px 14px 16px;display:flex;align-items:center;gap:10px}" +
+    ".head .av{flex:none;width:36px;height:36px;border-radius:10px;background:#fff;color:var(--c);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px}" +
+    ".head .t{font-weight:600;font-size:14px;flex:1;min-width:0;line-height:1.25}.head .s{font-size:11.5px;opacity:.85;font-weight:400;margin-top:1px}.head .tn,.head .s{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+    ".head .wave{display:flex;gap:2px;align-items:center;height:18px}.head .wave i{width:3px;border-radius:2px;background:rgba(255,255,255,.7);animation:w 1s ease-in-out infinite}" +
+    ".head .wave i:nth-child(1){height:8px}.head .wave i:nth-child(2){height:16px;animation-delay:.15s}.head .wave i:nth-child(3){height:11px;animation-delay:.3s}.head .wave i:nth-child(4){height:14px;animation-delay:.45s}" +
+    "@keyframes w{0%,100%{transform:scaleY(.5)}50%{transform:scaleY(1)}}" +
+    ".head button{width:36px;height:36px;background:transparent;border:0;color:#fff;cursor:pointer;font-size:22px;line-height:1;border-radius:8px;display:flex;align-items:center;justify-content:center}" +
     ".head button:hover{background:rgba(255,255,255,.16)}.head button:disabled{opacity:.45;cursor:default;background:transparent}.head .new svg{width:18px;height:18px}" +
-    ".log{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:8px;background:#f5f7fb}" +
-    ".m{flex-shrink:0;max-width:85%;padding:9px 12px;border-radius:14px;font-size:14px;line-height:1.45;white-space:pre-wrap;word-wrap:break-word}" +
-    ".m.bot{background:#fff;border:1px solid #e3e8f0;align-self:flex-start;border-bottom-left-radius:4px}" +
-    ".m.me{background:var(--c);color:#fff;align-self:flex-end;border-bottom-right-radius:4px}" +
+    ".notice{padding:8px 16px;background:#f1f4fa;font-size:11.5px;line-height:1.45;color:#44403c}" +
+    ".cbar{display:flex;align-items:center;gap:8px;padding:7px 10px 7px 16px;background:#ecfdf3;border-bottom:1px solid #d1f0dc;color:#166534;font-size:12.5px;font-weight:500}" +
+    ".cbar .st{flex:1;min-width:0}" +
+    ".cbar button{height:30px;border:1px solid #bfe3cc;background:#fff;color:#1c1917;border-radius:8px;padding:0 10px;font-size:12.5px;cursor:pointer}" +
+    ".cbar button.end{background:#d93b3b;border-color:#d93b3b;color:#fff}" +
+    ".cbar .dot{width:9px;height:9px;border-radius:50%;background:#a8a29e;flex:none}.cbar .dot.live{background:#22a35a;animation:pulse 1.6s infinite}" +
+    "@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(34,163,90,.6)}70%{box-shadow:0 0 0 7px rgba(34,163,90,0)}100%{box-shadow:0 0 0 0 rgba(34,163,90,0)}}" +
+    "@media (prefers-reduced-motion:reduce){.cbar .dot.live,.head .wave i{animation:none}}" +
+    ".log{flex:1;min-height:0;overflow-y:auto;padding:14px 14px 10px;display:flex;flex-direction:column;gap:10px;background:#fff}" +
+    ".m{flex-shrink:0;max-width:86%;padding:9px 12px;border-radius:14px;font-size:13.5px;line-height:1.5;white-space:pre-wrap;word-wrap:break-word}" +
+    ".m.bot{background:#f5f5f4;align-self:flex-start;border-bottom-left-radius:4px}" +
+    ".m.me{background:var(--c);color:#fff;align-self:flex-end;max-width:82%;border-bottom-right-radius:4px}" +
+    ".m .vt{display:flex;gap:4px;align-items:center;font-size:10.5px;opacity:.8;margin-top:4px}.m .vt svg{width:11px;height:11px}" +
     ".m a{color:inherit;text-decoration:underline}" +
-    ".typing{display:inline-flex;gap:4px}.typing i{width:6px;height:6px;border-radius:50%;background:#9aa5b8;animation:b 1s infinite}.typing i:nth-child(2){animation-delay:.15s}.typing i:nth-child(3){animation-delay:.3s}" +
+    ".m.note{align-self:center;background:transparent;color:#78716c;font-size:12px;padding:2px 6px;text-align:center}" +
+    ".m.ok{align-self:center;background:#ecfdf3;color:#166534;font-size:12px;font-weight:500;padding:6px 12px;border-radius:999px;text-align:center}" +
+    ".typing{display:inline-flex;gap:4px}.typing i{width:6px;height:6px;border-radius:50%;background:#a8a29e;animation:b 1s infinite}.typing i:nth-child(2){animation-delay:.15s}.typing i:nth-child(3){animation-delay:.3s}" +
     "@keyframes b{0%,80%,100%{opacity:.3}40%{opacity:1}}" +
-    ".chips{display:flex;flex-shrink:0;flex-wrap:wrap;gap:6px;align-self:flex-start;max-width:92%;margin-top:-2px}" +
-    ".chip{border:1px solid var(--c);color:var(--c);background:#fff;border-radius:999px;padding:6px 11px;font-size:13px;line-height:1.3;cursor:pointer;text-align:left}" +
-    ".chips.live .chip:hover{background:var(--c);color:#fff}" +
-    ".chips.used .chip{cursor:default;opacity:.45;border-color:#cfd6e2;color:#6b7588}" +
+    ".chips{display:flex;flex-shrink:0;flex-wrap:wrap;gap:6px;align-self:flex-start;max-width:94%;padding-left:2px;margin-top:-2px}" +
+    ".chip{min-height:32px;border:1px solid var(--c);border-color:color-mix(in srgb,var(--c) 32%,#fff);color:var(--c);background:#fff;border-radius:999px;padding:5px 12px;font-size:12.5px;font-weight:500;line-height:1.3;cursor:pointer;text-align:left}" +
+    ".chips.live .chip:hover{background:var(--c);border-color:var(--c);color:#fff}" +
+    ".chips.used .chip{cursor:default;opacity:.45;border-color:#d6d3d1;color:#78716c}" +
     ".chips.used .chip.picked{opacity:1;border-color:var(--c);color:var(--c)}" +
-    ".fb{display:flex;flex-shrink:0;gap:2px;align-items:center;align-self:flex-start;margin:0 0 0 4px;font-size:12px;color:#6b7588}.fb span{margin-right:4px}" +
+    ".fb{display:flex;flex-shrink:0;gap:2px;align-items:center;align-self:flex-start;margin:0 0 0 4px;font-size:12px;color:#78716c}.fb span{margin-right:4px}" +
     ".fb button{border:0;background:transparent;cursor:pointer;font-size:13px;line-height:1;padding:3px 5px;border-radius:6px;opacity:.45;filter:grayscale(1)}" +
-    ".fb button:hover{opacity:.9;background:#e9edf3}.fb button.on{opacity:1;filter:none;background:#e9edf3}" +
-    "form{display:flex;gap:8px;padding:10px;border-top:1px solid #e3e8f0;background:#fff}" +
-    "input{flex:1;border:1px solid #cfd6e2;border-radius:10px;padding:10px 12px;font-size:15px;outline:none;min-width:0;color:#1d2433;background:#fff}" +
-    "input:focus{border-color:var(--c)}" +
-    "form button{background:var(--c);color:#fff;border:0;border-radius:10px;padding:0 14px;font-size:14px;cursor:pointer}" +
+    ".fb button:hover{opacity:.9;background:#f0efed}.fb button.on{opacity:1;filter:none;background:#f0efed}" +
+    "form{display:flex;gap:8px;align-items:center;padding:10px 12px 12px;border-top:1px solid #edecea;background:#fff}" +
+    "input{flex:1;height:42px;border:1px solid #e7e5e4;border-radius:21px;padding:0 14px;font-size:14px;outline:none;min-width:0;color:#1c1917;background:#fafaf9}" +
+    "input:focus{border-color:var(--c);background:#fff}" +
+    "form button{flex:none;width:44px;height:44px;border:0;border-radius:50%;background:var(--c);color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center}" +
+    "form button svg{width:18px;height:18px}form button.hang{background:#d93b3b}" +
     "form button:disabled{opacity:.5;cursor:default}" +
-    ".hint{font-size:11px;color:#6b7588;padding:0 14px 6px;background:#fff}" +
-    ".foot{font-size:11px;color:#8b94a7;text-align:center;padding:0 0 8px;background:#fff}" +
-    ":host([data-pos=left]) .bubble,:host([data-pos=left]) .panel{right:auto;left:20px}" +
+    ".hint{font-size:11px;color:#78716c;padding:0 16px 6px;background:#fff}" +
+    ":host([data-pos=left]) .bubble,:host([data-pos=left]) .panel{right:auto;left:24px}" +
     ".cards{display:flex;flex-shrink:0;gap:8px;overflow-x:auto;padding:2px 2px 6px;align-self:stretch;scroll-snap-type:x mandatory;scrollbar-width:thin}" +
-    ".card{flex:0 0 150px;scroll-snap-align:start;background:#fff;border:1px solid #e3e8f0;border-radius:12px;overflow:hidden;display:flex;flex-direction:column;cursor:pointer;text-align:left;padding:0;font:inherit;color:#1d2433;text-decoration:none}" +
+    ".card{flex:0 0 150px;scroll-snap-align:start;background:#fff;border:1px solid #edecea;border-radius:14px;overflow:hidden;display:flex;flex-direction:column;cursor:pointer;text-align:left;padding:0;font:inherit;color:#1c1917;text-decoration:none}" +
     ".card:hover{border-color:var(--c)}" +
-    ".card .th{position:relative;width:100%;height:104px;background:#eef2f7 center/cover no-repeat;display:flex;align-items:center;justify-content:center}" +
+    ".card .th{position:relative;width:100%;height:104px;background:#f5f5f4 center/cover no-repeat;display:flex;align-items:center;justify-content:center}" +
     ".card .th img{width:100%;height:100%;object-fit:cover;display:block}" +
     ".card .play{position:absolute;width:38px;height:38px;border-radius:50%;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center}.card .play svg{width:16px;height:16px;fill:#fff;margin-left:2px}" +
-    ".card .pdf{font-weight:700;font-size:15px;color:#c0392b;border:2px solid #c0392b;border-radius:6px;padding:6px 8px}" +
+    ".card .pdf{font-weight:700;font-size:15px;color:#b42318;border:2px solid #b42318;border-radius:6px;padding:6px 8px}" +
     ".card .cb{padding:7px 9px 9px;display:flex;flex-direction:column;gap:2px}" +
     ".card .ct{font-size:12.5px;font-weight:600;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}" +
-    ".card .cs{font-size:11px;color:#6b7588;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+    ".card .cs{font-size:11px;color:#78716c;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
     ".card .ca{font-size:11.5px;color:var(--c);font-weight:600;margin-top:2px}" +
-    ".sum{flex-shrink:0;align-self:stretch;background:#fff;border:1px solid #e3e8f0;border-top:3px solid var(--c);border-radius:12px;padding:10px 12px;font-size:13px;color:#1d2433}" +
+    ".sum{flex-shrink:0;align-self:stretch;background:#fff;border:1px solid #edecea;border-top:3px solid var(--c);border-radius:14px;padding:10px 12px;font-size:13px;color:#1c1917}" +
     ".sum h4{margin:0 0 6px;font-size:13px;font-weight:700;color:var(--c)}" +
     ".sum dl{display:grid;grid-template-columns:minmax(80px,auto) 1fr;gap:4px 12px;margin:0}" +
-    ".sum dt{color:#6b7588;overflow-wrap:anywhere}.sum dd{margin:0;font-weight:600;overflow-wrap:anywhere}" +
-    ".sum .n{margin-top:8px;padding-top:7px;border-top:1px solid #eef1f5;font-size:12px;color:#4a5466}" +
+    ".sum dt{color:#78716c;overflow-wrap:anywhere}.sum dd{margin:0;font-weight:600;overflow-wrap:anywhere}" +
+    ".sum .n{margin-top:8px;padding-top:7px;border-top:1px solid #f3f2f0;font-size:12px;color:#57534e}" +
     ".lb{position:fixed;inset:0;z-index:2147483001;background:rgba(10,14,20,.88);display:none;align-items:center;justify-content:center;padding:48px 16px 16px}" +
     ".lb.open{display:flex}.lb .lbx{position:absolute;top:10px;right:14px;background:transparent;border:0;color:#fff;font-size:30px;cursor:pointer;line-height:1}" +
     ".lb .lbc{max-width:min(960px,100%);max-height:100%;width:100%;display:flex;flex-direction:column;align-items:center;gap:10px}" +
     ".lb img{max-width:100%;max-height:calc(100vh - 130px);object-fit:contain;border-radius:8px;background:#fff}" +
     ".lb iframe,.lb video{width:100%;aspect-ratio:16/9;max-height:calc(100vh - 130px);border:0;border-radius:8px;background:#000}" +
     ".lb .lbt{color:#fff;font-size:14px;text-align:center}.lb .lbt a{color:#fff}" +
-    "@media (max-width:480px){.panel,:host([data-pos=left]) .panel{left:0;right:0;bottom:0;width:100vw;max-width:100vw;height:100%;max-height:100%;border-radius:0}.bubble{right:16px;bottom:16px}:host([data-pos=left]) .bubble{left:16px}}" +
+    "@media (max-width:480px){.panel,:host([data-pos=left]) .panel{left:0;right:0;top:0;bottom:0;width:100vw;max-width:100vw;height:100%;max-height:100%;border-radius:0;border:0}.bubble{right:16px;bottom:16px}:host([data-pos=left]) .bubble{left:16px}}" +
     "</style>" +
-    '<button class="bubble" aria-label="Chat with us" aria-expanded="false" hidden>' +
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>' +
-    "</button>" +
+    '<button class="bubble" aria-label="Chat with us" aria-expanded="false" hidden><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span><span class="bl">Ask our AI assistant</span></button>' +
     '<section class="panel" role="dialog" aria-label="Chat">' +
-    '<div class="head"><div class="t"></div>' +
+    '<div class="head"><span class="av" aria-hidden="true"></span><div class="t"></div>' +
+    '<span class="wave" aria-hidden="true" hidden><i></i><i></i><i></i><i></i></span>' +
     '<button type="button" class="new" aria-label="Start a new chat" title="New chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>' +
     '<button type="button" class="x" aria-label="Close chat" title="Close">×</button></div>' +
-    '<div class="log" aria-live="polite"></div>' +
+    '<div class="notice"></div>' +
+    '<div class="cbar" role="status" hidden><span class="dot"></span><span class="st"></span><button type="button" class="mute" aria-pressed="false">Mute</button><button type="button" class="end">End call</button></div>' +
+    '<div class="log" role="log" aria-live="polite"></div>' +
     '<div class="hint" hidden></div>' +
-    '<form><input aria-label="Type your message" autocomplete="off" maxlength="1000"/><button type="submit">Send</button></form>' +
-    '<div class="foot">Virtual assistant · replies may be checked by our team</div>' +
+    '<form><input aria-label="Type your message" autocomplete="off" maxlength="1000"/><button type="submit" class="go" aria-label="Send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></svg></button></form>' +
     "</section>" +
     '<div class="lb" role="dialog" aria-label="Media viewer"><button type="button" class="lbx" aria-label="Close">×</button><div class="lbc"></div></div>';
 
@@ -156,6 +180,14 @@
   var sendBtn = root.querySelector("form button");
   var titleEl = root.querySelector(".t");
   var newBtn = root.querySelector(".new");
+  var avatarEl = root.querySelector(".head .av");
+  var waveEl = root.querySelector(".head .wave");
+  var noticeEl = root.querySelector(".notice");
+  var cbar = root.querySelector(".cbar");
+  var cbarDot = root.querySelector(".cbar .dot");
+  var cbarStatus = root.querySelector(".cbar .st");
+  var muteBtn = root.querySelector(".cbar .mute");
+  var endBtn = root.querySelector(".cbar .end");
   var lightbox = root.querySelector(".lb");
   var lightboxBody = root.querySelector(".lbc");
 
@@ -169,10 +201,12 @@
       return '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + url + "</a>";
     });
   }
-  function addMsg(who, text) {
+  var VOICE_TAG = '<span class="vt">' + ICON.mic + "Voice</span>";
+  /** One message in the thread; `voice` marks the buyer's words heard on a call. */
+  function addMsg(who, text, voice) {
     var el = document.createElement("div");
     el.className = "m " + who;
-    el.innerHTML = linkify(text);
+    el.innerHTML = linkify(text) + (voice && who === "me" ? VOICE_TAG : "");
     log.appendChild(el);
     log.scrollTop = log.scrollHeight;
     return el;
@@ -306,6 +340,8 @@
     box.appendChild(dl);
     if (summary.note) box.appendChild(el("div", "n", String(summary.note)));
     log.appendChild(box);
+    var c = configs[current];
+    log.appendChild(el("div", "m ok", "✓ Requirement sent to " + (c ? c.name + "'s" : "our") + " team"));
     log.scrollTop = log.scrollHeight;
   }
   /**
@@ -431,16 +467,22 @@
       input.maxLength = 100;
       input.placeholder = "Your name";
     } else {
-      input.placeholder = "Type your message…";
+      input.placeholder = current && voiceOn[current] ? "Tap the mic or type your message" : "Type your message…";
     }
+    updateGo();
   }
 
   function render() {
     var c = configs[current];
     root.host.style.setProperty("--c", c.color || "#0b5cad");
     root.host.setAttribute("data-pos", (ds.position || c.position) === "left" ? "left" : "right");
-    titleEl.innerHTML = escapeHtml(c.name) + '<div class="s">Typically replies instantly</div>';
-    bubble.setAttribute("aria-label", "Chat with " + c.name);
+    titleEl.innerHTML = '<div class="tn"></div><div class="s"></div>';
+    titleEl.querySelector(".tn").textContent = c.name;
+    titleEl.title = c.name;
+    avatarEl.textContent = initials(c.name);
+    noticeEl.textContent = "You're talking to " + c.name + "'s AI assistant. Our team confirms price, freight and delivery.";
+    bubble.setAttribute("aria-label", "Ask " + c.name + "'s AI assistant");
+    headLine();
     log.innerHTML = "";
     addMsg("bot", greeting(c));
     var last = state.history.length - 1;
@@ -449,7 +491,7 @@
       if (h.summary) lastSummary = i;
     });
     state.history.forEach(function (h, i) {
-      if (h.text) addMsg(h.who, h.text);
+      if (h.text) addMsg(h.who, h.text, h.voice);
       addCards(h.cards);
       addSummary(h.summary);
       // Older saved chats kept the last options only in state.chips.
@@ -460,31 +502,81 @@
     setAskFor(state.askFor);
   }
 
+  function fetchVoice(slug) {
+    if (slug in voiceOn) return;
+    voiceOn[slug] = false;
+    fetch(API + "/api/voice/" + encodeURIComponent(slug))
+      .then(function (r) {
+        return r.ok ? r.json() : null;
+      })
+      .then(function (j) {
+        voiceOn[slug] = !!(j && j.enabled);
+        if (slug === current) {
+          headLine();
+          updateGo();
+        }
+      })
+      .catch(function () {});
+  }
+
   function select(slug) {
+    if (call && call.slug !== slug) endCall();
+    fetchVoice(slug);
     return fetchConfig(slug).then(function () {
       if (current !== slug) {
         persist();
         current = slug;
         state = load(slug);
       }
-      bubble.hidden = false;
+      if (!panel.classList.contains("open")) bubble.hidden = false;
       render();
     });
   }
 
+  function initials(name) {
+    var w = String(name || "").replace(/[^A-Za-z0-9 ]+/g, " ").trim().split(/\s+/).filter(Boolean);
+    return ((w[0] || "?").charAt(0) + (w[1] ? w[1].charAt(0) : "")).toUpperCase();
+  }
+  /** The header's second line: what this assistant does (or the call's state). */
+  function headLine(text) {
+    var sub = titleEl.querySelector(".s");
+    if (!sub) return;
+    sub.textContent = text || (voiceOn[current] ? "AI sales assistant · voice and chat" : "AI sales assistant · answers from our catalogue");
+  }
+  /** The round button beside the message box: mic (start a call) when it's empty, send when there's text, end on a call. */
+  function updateGo() {
+    var typed = !!input.value.trim();
+    var mode = typed ? "send" : call ? "hang" : current && voiceOn[current] ? "mic" : "send";
+    if (call) input.placeholder = "Speak, or type here…";
+    if (sendBtn.getAttribute("data-mode") === mode) return;
+    sendBtn.setAttribute("data-mode", mode);
+    sendBtn.className = "go" + (mode === "hang" ? " hang" : "");
+    sendBtn.innerHTML = ICON[mode];
+    var label = { send: "Send", mic: "Talk to us: start a voice call", hang: "End call" }[mode];
+    sendBtn.setAttribute("aria-label", label);
+    sendBtn.title = label;
+  }
+
   function openPanel() {
     panel.classList.add("open");
+    bubble.hidden = true;
     bubble.setAttribute("aria-expanded", "true");
     input.focus();
   }
   function closePanel() {
     panel.classList.remove("open");
+    if (current) bubble.hidden = false;
     bubble.setAttribute("aria-expanded", "false");
   }
 
   function send(text, tapped) {
     text = (text || "").trim();
     if (!text || sending || !current) return;
+    if (call) {
+      // On a call, a typed message or a tapped button goes through the call as the buyer's words.
+      if (call.conv) callSay(text, tapped);
+      return;
+    }
     sending = true;
     sendBtn.disabled = true;
     newBtn.disabled = true;
@@ -589,9 +681,246 @@
       });
   }
 
+  // ---- voice calls inside the chat ----
+
+  function addNote(text) {
+    addMsg("note", text);
+    state.history.push({ who: "note", text: text });
+    persist();
+  }
+  function setCallUi(text, live) {
+    cbar.hidden = false;
+    noticeEl.hidden = true;
+    waveEl.hidden = !live;
+    cbarStatus.textContent = text;
+    cbarDot.className = "dot" + (live ? " live" : "");
+    headLine(live ? "On a voice call · " + (/speaking/.test(text) ? "speaking" : "listening") : "Connecting the call…");
+  }
+  function loadSdk() {
+    if (window.ElevenLabsClient) return Promise.resolve(window.ElevenLabsClient);
+    return new Promise(function (resolve, reject) {
+      var s = document.createElement("script");
+      s.src = API + "/vendor/elevenlabs-client.js";
+      s.onload = function () {
+        window.ElevenLabsClient ? resolve(window.ElevenLabsClient) : reject(new Error("The call could not be started."));
+      };
+      s.onerror = function () {
+        reject(new Error("The call could not be started."));
+      };
+      document.head.appendChild(s);
+    });
+  }
+  /** Why a call ended when the buyer didn't end it, so the server log shows it. */
+  function reportEnd(me, d) {
+    fetch(API + "/api/voice/" + encodeURIComponent(me.slug) + "/ended", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionId: me.id, reason: d.reason, message: d.message || "", closeCode: d.closeCode || 0, closeReason: d.closeReason || "", context: (d.context && (d.context.reason || d.context.type)) || "" }),
+      keepalive: true,
+    }).catch(function () {});
+  }
+
+  /** Starts a voice call in this chat: the same session, so the bot carries on from what was typed. */
+  function startCall() {
+    if (call || sending || !current || !state || !voiceOn[current]) return;
+    var me = { slug: current, id: null, conv: null, lastTurn: -1, pending: null, skipAgentUntil: 0, poll: null, muted: false, ended: false };
+    call = me;
+    openPanel();
+    newBtn.disabled = true;
+    muteBtn.textContent = "Mute";
+    setCallUi("Starting the call…", false);
+    setAskFor(null);
+    updateGo();
+    addNote("Voice call started");
+    fetch(API + "/api/voice/" + encodeURIComponent(me.slug) + "/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chatSessionId: state.sessionId }),
+    })
+      .then(function (r) {
+        return r.json().then(function (j) {
+          if (!r.ok) throw new Error(j.error || "The call could not be started.");
+          return j;
+        });
+      })
+      .then(function (s) {
+        if (call !== me) return null;
+        me.id = s.sessionId;
+        return loadSdk().then(function (sdk) {
+          if (call !== me) return null;
+          return sdk.Conversation.startSession({
+            signedUrl: s.signedUrl,
+            // Fills "Call id: {{session_id}}" in the agent's system prompt, so each turn finds this chat.
+            dynamicVariables: { session_id: s.sessionId },
+            onConnect: function () {
+              if (call !== me) return;
+              setCallUi("On the call · listening", true);
+              me.poll = setInterval(function () {
+                refreshCall(me);
+              }, 1200);
+            },
+            onDisconnect: function (d) {
+              if (d && d.reason !== "user") {
+                var why = d.message || d.closeReason || (d.context && d.context.reason) || "";
+                if (why && !me.ended) addNote("The call ended: " + why);
+                reportEnd(me, d);
+              }
+              callEnded(me);
+            },
+            onError: function (msg) {
+              if (!me.ended) addNote(typeof msg === "string" ? msg : "Something went wrong with the call.");
+            },
+            onModeChange: function (m) {
+              if (call === me && me.conv) setCallUi(m && m.mode === "speaking" ? "On the call · speaking" : "On the call · listening", true);
+            },
+            onMessage: function (p) {
+              if (me.ended || !p || !p.message) return;
+              if (p.role === "user" || p.source === "user") heard(me, p.message);
+              else agentSaid(me, p.message);
+            },
+          });
+        });
+      })
+      .then(function (conv) {
+        if (!conv) return;
+        if (call !== me) return void conv.endSession().catch(function () {});
+        me.conv = conv;
+      })
+      .catch(function (err) {
+        if (me.ended) return;
+        addNote((err && err.message) || "The call could not be started.");
+        if (err && /permission|denied|NotAllowed/i.test(String(err.name || err.message))) addNote("Please allow the microphone to talk to us.");
+        callEnded(me);
+      });
+  }
+
+  /** The buyer's words, heard on the call (or typed or tapped during it). */
+  function heard(me, text, tapped, typed) {
+    if (current !== me.slug) return;
+    var picked = retireChips(text, tapped);
+    var prev = state.history[state.history.length - 1];
+    if (picked && prev && prev.who === "bot" && prev.chips) prev.picked = picked;
+    state.chips = null;
+    var spoken = !tapped && !typed;
+    addMsg("me", text, spoken);
+    state.history.push(spoken ? { who: "me", text: text, voice: true } : { who: "me", text: text });
+    me.pending = null;
+    me.skipAgentUntil = 0;
+    persist();
+  }
+  function callSay(text, tapped) {
+    try {
+      call.conv.sendUserMessage(text);
+    } catch (e) {
+      return;
+    }
+    input.value = "";
+    heard(call, text, tapped, true);
+    updateGo();
+  }
+  /** What the agent said, as the call transcribed it: shown at once, replaced by the written reply when its turn's details arrive. */
+  function agentSaid(me, text) {
+    if (current !== me.slug) return;
+    if (me.skipAgentUntil && Date.now() < me.skipAgentUntil) {
+      // This turn's written reply is already in the thread.
+      me.skipAgentUntil = 0;
+      return;
+    }
+    var entry = { who: "bot", text: text, voice: true };
+    var el = addMsg("bot", text);
+    state.history.push(entry);
+    me.pending = { el: el, entry: entry };
+    persist();
+  }
+  /** The latest turn's written reply, buttons, cards and summary (the server keeps them for the call). */
+  function refreshCall(me) {
+    if (!me.id) return;
+    fetch(API + "/api/voice/" + encodeURIComponent(me.slug) + "/ui?sessionId=" + encodeURIComponent(me.id))
+      .then(function (r) {
+        return r.ok ? r.json() : null;
+      })
+      .then(function (j) {
+        if (!j || !j.ui || j.ui.turn <= me.lastTurn || current !== me.slug) return;
+        me.lastTurn = j.ui.turn;
+        showTurn(me, j.ui);
+      })
+      .catch(function () {});
+  }
+  function showTurn(me, ui) {
+    var entry;
+    if (me.pending) {
+      entry = me.pending.entry;
+      if (ui.reply) {
+        me.pending.el.innerHTML = linkify(ui.reply);
+        entry.text = ui.reply;
+      }
+      me.pending = null;
+    } else {
+      entry = { who: "bot", text: ui.reply || "", voice: true };
+      if (entry.text) addMsg("bot", entry.text);
+      state.history.push(entry);
+      me.skipAgentUntil = Date.now() + 10000;
+    }
+    retireChips("", null);
+    if (ui.cards && ui.cards.length) {
+      entry.cards = ui.cards;
+      addCards(ui.cards);
+    }
+    if (ui.summary) {
+      entry.summary = ui.summary;
+      addSummary(ui.summary);
+    }
+    var chips = ui.chips && ui.chips.length ? ui.chips : null;
+    if (chips) {
+      entry.chips = chips;
+      addChips(chips, { live: true });
+    }
+    state.chips = chips;
+    state.askFor = ui.askFor || null;
+    persist();
+  }
+  function endCall() {
+    var me = call;
+    if (!me) return;
+    if (me.conv) me.conv.endSession().catch(function () {});
+    callEnded(me);
+  }
+  function callEnded(me) {
+    if (me.ended) return;
+    me.ended = true;
+    if (me.poll) clearInterval(me.poll);
+    if (call === me) call = null;
+    cbar.hidden = true;
+    noticeEl.hidden = false;
+    waveEl.hidden = true;
+    headLine();
+    newBtn.disabled = false;
+    updateGo();
+    if (current !== me.slug) return;
+    addNote("Call ended");
+    setAskFor(state.askFor);
+    // The last turn's cards and summary can land just after the call ends.
+    if (me.id) {
+      refreshCall(me);
+      setTimeout(function () {
+        refreshCall(me);
+      }, 2500);
+    }
+  }
+  muteBtn.addEventListener("click", function () {
+    if (!call || !call.conv) return;
+    call.muted = !call.muted;
+    try {
+      call.conv.setMicMuted(call.muted);
+    } catch (e) {}
+    muteBtn.textContent = call.muted ? "Unmute" : "Mute";
+    muteBtn.setAttribute("aria-pressed", call.muted ? "true" : "false");
+  });
+  endBtn.addEventListener("click", endCall);
+
   /** Starts a fresh conversation: new session id, empty history. The old chat stays on the server for the team. */
   function reset(ask) {
-    if (sending || !current || !state) return false;
+    if (sending || call || !current || !state) return false;
     if (ask && state.history.length && !window.confirm("Start a new chat? This conversation will be cleared.")) return false;
     state = { sessionId: newId(), history: [], askFor: "mobile", chips: null };
     persist();
@@ -603,10 +932,7 @@
   newBtn.addEventListener("click", function () {
     reset(true);
   });
-  bubble.addEventListener("click", function () {
-    if (panel.classList.contains("open")) closePanel();
-    else openPanel();
-  });
+  bubble.addEventListener("click", openPanel);
   root.querySelector(".x").addEventListener("click", closePanel);
   lightbox.querySelector(".lbx").addEventListener("click", closeLightbox);
   lightbox.addEventListener("click", function (e) {
@@ -617,8 +943,16 @@
   });
   form.addEventListener("submit", function (e) {
     e.preventDefault();
+    if (!input.value.trim()) {
+      // An empty box: the button is the mic (start a call) or, on a call, the end button.
+      if (call) endCall();
+      else if (current && voiceOn[current]) startCall();
+      return;
+    }
     send(input.value);
+    updateGo();
   });
+  input.addEventListener("input", updateGo);
 
   window.SellerChat = {
     /** Opens the chat for a seller (switching seller if needed), optionally sending a first message. */
@@ -638,6 +972,11 @@
     reset: function () {
       return reset(false);
     },
+    /** Opens the chat and starts a voice call (only when the seller takes calls). */
+    call: function (slug) {
+      return window.SellerChat.open(slug).then(startCall);
+    },
+    endCall: endCall,
   };
 
   if (ds.seller) {

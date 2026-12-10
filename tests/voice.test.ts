@@ -173,7 +173,7 @@ describe("the voice channel", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it("runs a whole call through the same bot: need first, buttons read out and shown beside the call, the mobile at the end without an OTP", async () => {
+  it("runs a whole call through the same bot: need first, buttons read out and shown in the chat, the mobile at the end without an OTP", async () => {
     const call = new FakeElevenLabs(completions(), live.key, "sess-voice-000000003");
     call.messages.push({ role: "assistant", content: "Namaste! I'm the AI assistant for Alpha Presses. Which product are you looking for?" });
 
@@ -199,7 +199,7 @@ describe("the voice channel", () => {
     expect(r.reply).toBe("Sure. Which press brake do you need? You can say CNC press brake or NC press brake.");
     expect(requests.length).toBe(before);
 
-    // The page shows the same buttons beside the call; nothing is saved before the mobile.
+    // The chat shows the same buttons; nothing is saved before the mobile.
     let ui = await (await fetch(`${base}/api/voice/${ALPHA}/ui?sessionId=sess-voice-000000003`)).json();
     expect(ui.ui).toMatchObject({ chips: ["CNC press brake", "NC press brake"], askFor: null, leadStage: "none" });
 
@@ -298,6 +298,51 @@ describe("the voice channel", () => {
     const sdk = await fetch(`${base}/vendor/elevenlabs-client.js`);
     expect(sdk.status).toBe(200);
     expect((await sdk.text()).slice(0, 40)).toContain("ElevenLabsClient");
+  });
+
+  it("runs a call inside the widget's chat: same session and history, a typed mobile without OTP dropped, back to chat rules after", async () => {
+    db.setSetting(voiceAgentSetting(ALPHA), "agent_x");
+    const chatId = "chat-widget-call-01";
+    const chat = async (message: string) => (await fetch(`${base}/api/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seller: ALPHA, sessionId: chatId, message }) })).text();
+    // The buyer typed their mobile in the chat; the OTP was sent but not entered.
+    script.push(tool("send_otp", { mobile: "9876543210" }), text("I've sent an OTP to your mobile."));
+    await chat("9876543210");
+    expect(db.loadSession(`${ALPHA}:${chatId}`)!.lead.stage).toBe("otp_sent");
+
+    // The mic button: a call that points at this chat.
+    const started = await (await fetch(`${base}/api/voice/${ALPHA}/session`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chatSessionId: chatId }) })).json();
+    const callId = started.sessionId as string;
+    expect((await (await fetch(`${base}/api/voice/${ALPHA}/ui?sessionId=${callId}`)).json()).ui).toBeNull();
+
+    const call = new FakeElevenLabs(completions(), live.key);
+    call.messages[0].content = `Sales assistant for Alpha Presses. Call id: ${callId}`;
+    script.push(tool("show_options", { options: ["CNC press brake", "NC press brake"] }, "Which press brake do you need?"));
+    const r = await call.turn("I need a press brake");
+    expect(r.reply).toBe("Which press brake do you need? You can say CNC press brake or NC press brake.");
+    // The bot saw the chat before the call (same session), with the call rules on.
+    const sent = JSON.stringify(requests.at(-1).messages);
+    expect(sent).toContain("I've sent an OTP to your mobile.");
+    expect(sent).toContain("This is a live voice call");
+    let stored = db.loadSession(`${ALPHA}:${chatId}`)!;
+    expect(stored.lead).toMatchObject({ channel: "voice", called: true, stage: "none" });
+    expect(stored.lead.mobile).toBeUndefined();
+    // No separate voice session was made.
+    expect(db.loadSession(`${ALPHA}:voice-${callId}`)).toBeFalsy();
+    // The chat thread gets the reply as written, its buttons and this call's turn.
+    const ui = (await (await fetch(`${base}/api/voice/${ALPHA}/ui?sessionId=${callId}`)).json()).ui;
+    expect(ui).toMatchObject({ reply: "Which press brake do you need?", chips: ["CNC press brake", "NC press brake"], leadStage: "none" });
+
+    // A second call in the same chat starts with nothing to show until its first turn.
+    const second = await (await fetch(`${base}/api/voice/${ALPHA}/session`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chatSessionId: chatId }) })).json();
+    expect((await (await fetch(`${base}/api/voice/${ALPHA}/ui?sessionId=${second.sessionId}`)).json()).ui).toBeNull();
+
+    // Typing again after the call: the chat's rules (login first) are back.
+    script.push(text("Please share your 10-digit mobile number."));
+    await chat("CNC");
+    stored = db.loadSession(`${ALPHA}:${chatId}`)!;
+    expect(stored.lead.channel).toBeUndefined();
+    expect(stored.lead.called).toBe(true);
+    expect(requests.at(-1).tools.map((t: { name: string }) => t.name)).toContain("send_otp");
   });
 
   it("finds the call from the system prompt's call id line when the agent sends no extra body", async () => {
