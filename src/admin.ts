@@ -98,6 +98,7 @@ const ICONS = {
   inbox: '<path d="M2 9.5 4 3h8l2 6.5"/><path d="M2 9.5h3.5l1 1.5h3l1-1.5H14V13H2z"/>',
   chat: '<path d="M13.5 10a1.5 1.5 0 0 1-1.5 1.5H5L2.5 14V3.5A1.5 1.5 0 0 1 4 2h8a1.5 1.5 0 0 1 1.5 1.5z"/>',
   doc: '<path d="M9.5 1.5H4A1.5 1.5 0 0 0 2.5 3v10A1.5 1.5 0 0 0 4 14.5h8a1.5 1.5 0 0 0 1.5-1.5V5.5z"/><path d="M9.5 1.5v4h4"/><path d="M5.5 8.5h5"/><path d="M5.5 11h5"/>',
+  lock: '<rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/>',
   globe: '<circle cx="8" cy="8" r="6"/><path d="M2 8h12"/><path d="M8 2a9 9 0 0 1 0 12 9 9 0 0 1 0-12z"/>',
 } as const;
 const icon = (name: keyof typeof ICONS, size = 16) =>
@@ -106,6 +107,9 @@ const icon = (name: keyof typeof ICONS, size = 16) =>
 /** Breadcrumb: links, then the current page's name. */
 const crumbs = (...parts: Array<[string, string] | string>) =>
   `<nav class="crumb" aria-label="Breadcrumb">${parts.map((p, i) => `${i ? icon("right", 14) : ""}${typeof p === "string" ? `<span>${esc(p)}</span>` : `<a href="${p[1]}">${esc(p[0])}</a>`}`).join("")}</nav>`;
+
+/** Mapping notes that need a fix (the rest are worth a check). */
+const warnFlag = (f: string) => /not in the MCAT file|no spec questions|in no category|No MCAT specifications file/i.test(f);
 
 /** The sidebar's counts (sellers, real leads, chats), set when the admin is mounted. */
 let navCounts: () => { sellers: number; leads: number; chats: number } = () => ({ sellers: 0, leads: 0, chats: 0 });
@@ -488,48 +492,82 @@ export function mountAdmin(app: Express, d: AdminDeps) {
     return `<button class="btn small" type="button" data-view="/admin/sellers/${esc(s.config.slug)}/view/${kind}" data-format="${src.format}" data-title="${esc(src.title)}" data-when="${esc(when)}">${icon("eye", 14)} View</button>`;
   }
 
-  function filesCard(s: SellerContext): string {
+  /** One row of the Knowledge sources card: kind tile, title, meta line, actions, then its hidden dropzone. */
+  function sourceRow(o: { id: string; kind: string; active?: boolean; title: string; meta: string; extra?: string; actions: string; dropzone: string }): string {
+    return `<article class="source" id="${o.id}">
+  <div class="source-row">
+    <span class="kind${o.active ? " on" : ""}" aria-hidden="true">${o.kind}</span>
+    <div class="source-text"><h3>${o.title}</h3><span class="source-meta">${o.meta}</span></div>
+    <div class="btn-row">${o.actions}</div>
+  </div>${o.extra ?? ""}
+  ${o.dropzone}
+  <div class="dz-result" aria-live="polite"></div>
+</article>`;
+  }
+
+  /** The Knowledge sources card: the knowledge base JSON and the three extra files, each with View, Download, Replace and Remove. */
+  function sourcesCard(s: SellerContext): string {
     const slug = esc(s.config.slug);
+    const u = s.uploaded;
+    const kbRow = sourceRow({
+      id: "kb",
+      kind: "JSON",
+      active: true,
+      title: `Knowledge base ${u ? badge("Active", "ok") : badge("KB folder files", "info")}`,
+      meta: u
+        ? `Seller export · uploaded ${esc(fmtIST(u.uploadedAt))} (${esc(ago(u.uploadedAt))}) · products, categories and FAQs`
+        : `Using the KB folder files · ${plural(s.fileKb.productCards.length, "product card")} · upload the seller export JSON to replace them`,
+      actions: `${viewButton(s, "kb")}${u ? `<a class="btn small" href="/admin/sellers/${slug}/kb.json">${icon("download", 14)} Download</a>` : ""}<button class="btn small" type="button" data-replace="dz-kb">${u ? "Replace" : "Upload"}</button>${
+        u && s.source === "repo"
+          ? `<form class="inline" method="post" action="/admin/sellers/${slug}/kb/delete" onsubmit="return confirm('Remove the uploaded knowledge base? The bot goes back to the KB folder files.')"><button class="btn ghost danger small" type="submit">Remove</button></form>`
+          : ""
+      }`,
+      dropzone: `<div class="dropzone" id="dz-kb" hidden data-upload="/admin/sellers/${slug}/kb" data-slug="${slug}" data-done="/admin/sellers/${slug}?kb=1">
+    <input type="file" accept=".json,application/json" aria-label="${u ? "Replace" : "Upload"} the knowledge base JSON for ${esc(s.config.name)}">
+    <div class="dz-text">Drop a JSON file here or <b>choose a file</b> to ${u ? "replace" : "upload"} the knowledge base</div>
+    <span class="dz-sub">Seller export version 5.0 or 3.0</span>
+  </div>`,
+    });
     const hints: Record<SellerFileKind, string> = {
       "business-card": "The seller's policy card. Every section becomes a handling rule for the bot; GST numbers, bank, turnover, staff and ratings are left out and amounts, percentages and payment or delivery terms are removed.",
-      mcat: "Spec questions per MCAT, generated for this seller. Used when the buyer's product has no card with must-ask specs, and to fill a card spec that lists fewer than two values; see Knowledge mapping below.",
-      "product-cards": s.uploaded ? "The first source of spec questions: each card's must-ask (ASK) specs, in the seller's order, with the card's values as buttons. Also added to the products from the knowledge base JSON." : "Replaces the KB folder's product_cards.json.",
+      mcat: "Spec questions per MCAT, generated for this seller. Used when the buyer's product has no card with must-ask specs, and to fill a card spec that lists fewer than two values.",
+      "product-cards": u ? "The first source of spec questions: each card's must-ask (ASK) specs, in the seller's order, with the card's values as buttons. Also added to the products from the knowledge base JSON." : "Replaces the KB folder's product_cards.json.",
     };
-    const items = (Object.keys(SELLER_FILES) as SellerFileKind[]).map((kind) => {
+    const files = (Object.keys(SELLER_FILES) as SellerFileKind[]).map((kind) => {
       const meta = SELLER_FILES[kind];
       const f = s.files[FILE_KEY[kind]];
       const base = `/admin/sellers/${slug}/files/${kind}`;
-      const format = meta.format === "json" ? "JSON" : "Markdown";
       const src = viewSource(s, kind);
-      const status = f ? `${format} · ${esc(f.summary)} · uploaded ${esc(ago(f.uploadedAt))}` : src ? `Not uploaded · the KB folder's <code>${esc(path.basename(src.file))}</code> is shown by View` : "Not uploaded";
+      const status = f ? `${esc(f.summary)} · uploaded ${esc(ago(f.uploadedAt))}` : src ? `Not uploaded · the KB folder's <code>${esc(path.basename(src.file))}</code> is shown by View` : "Not uploaded · optional";
       let use = "";
       if (kind === "mcat" && f) {
-        const u = s.mcatUse;
-        use = u.matched.length
-          ? `Matches this seller: ${esc(u.matched.slice(0, 8).join(", "))}${u.matched.length > 8 ? ` and ${u.matched.length - 8} more` : ""}.${u.filled.length ? ` ISQs added to: ${esc(u.filled.slice(0, 8).join("; "))}${u.filled.length > 8 ? ` and ${u.filled.length - 8} more` : ""}.` : " Every matching category already has its own ISQs."}`
+        const m = s.mcatUse;
+        use = m.matched.length
+          ? `Matches this seller: ${esc(m.matched.slice(0, 8).join(", "))}${m.matched.length > 8 ? ` and ${m.matched.length - 8} more` : ""}.${m.filled.length ? ` ISQs added to: ${esc(m.filled.slice(0, 8).join("; "))}${m.filled.length > 8 ? ` and ${m.filled.length - 8} more` : ""}.` : " Every matching category already has its own ISQs."}`
           : "No MCAT in the file matches what this seller deals in.";
       }
       const notes = f?.warnings.length ? `<details class="notes"><summary>${icon("right", 14)}<span>Notes</span></summary><ul>${f.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></details>` : "";
-      return `<article class="xfile" id="file-${kind}">
-  <div class="xfile-head">
-    <div class="xfile-title"><span class="kind" aria-hidden="true">${meta.format === "json" ? "JSON" : "MD"}</span><div><h3>${esc(meta.label)}</h3><span class="xfile-meta">${status}</span></div></div>
-    <div class="btn-row">${viewButton(s, kind)}${
-      f
-        ? `<a class="btn small" href="${base}">Download</a><button class="btn small" type="button" data-replace="dz-${kind}">Replace</button><form class="inline" method="post" action="${base}/delete" onsubmit="return confirm('Remove this file? The bot stops using it from the next message.')"><button class="btn ghost danger small" type="submit">Remove</button></form>`
-        : ""
-    }</div>
-  </div>
-  <p class="card-desc">${hints[kind]}</p>${use ? `<p class="use">${use}</p>` : ""}${notes}
-  <div class="dropzone" id="dz-${kind}"${f ? " hidden" : ""} data-file-upload="${base}" data-format="${meta.format}" data-done="/admin/sellers/${slug}?file=${kind}#file-${kind}">
+      const about = `<details class="notes about"><summary>${icon("right", 14)}<span>What it does</span></summary><p class="card-desc">${hints[kind]}</p>${use ? `<p class="use">${use}</p>` : ""}</details>`;
+      return sourceRow({
+        id: `file-${kind}`,
+        kind: meta.format === "json" ? "JSON" : "MD",
+        title: esc(meta.label.replace(/ \((JSON|Markdown)\)$/, "")),
+        meta: status,
+        extra: `<div class="source-more">${about}${notes}</div>`,
+        actions: `${viewButton(s, kind)}${
+          f
+            ? `<a class="btn small" href="${base}">Download</a><button class="btn small" type="button" data-replace="dz-${kind}">Replace</button><form class="inline" method="post" action="${base}/delete" onsubmit="return confirm('Remove this file? The bot stops using it from the next message.')"><button class="btn ghost danger small" type="submit">Remove</button></form>`
+            : `<button class="btn small" type="button" data-replace="dz-${kind}">Upload</button>`
+        }`,
+        dropzone: `<div class="dropzone" id="dz-${kind}" hidden data-file-upload="${base}" data-format="${meta.format}" data-done="/admin/sellers/${slug}?file=${kind}#file-${kind}">
     <input type="file" accept="${meta.accept}" aria-label="${f ? "Replace" : "Upload"} the ${esc(meta.label.toLowerCase())} for ${esc(s.config.name)}">
     <div class="dz-text">Drop a file here or <b>choose one</b> to ${f ? "replace" : "upload"} the ${esc(meta.label.toLowerCase())}</div>
-  </div>
-  <div class="dz-result" aria-live="polite"></div>
-</article>`;
+  </div>`,
+      });
     });
-    return `<section class="card files" id="files">
-  <div class="card-head"><div><h2>Extra files <span class="muted">(optional)</span></h2><p class="card-desc">Three uploads that shape how the bot handles this seller. Each one can be downloaded, replaced or removed.</p></div></div>
-  ${items.join("")}
+    return `<section class="card sources" id="files">
+  <div class="card-head"><div><h2>Knowledge sources</h2><p class="card-desc">The seller export the bot answers from, plus three optional files that shape how it handles this seller.</p></div></div>
+  ${kbRow}${files.join("")}
 </section>`;
   }
 
@@ -544,16 +582,16 @@ export function mountAdmin(app: Express, d: AdminDeps) {
       ? `<ul class="keys">${keys
           .map(
             (k) =>
-              `<li${k.revokedAt ? ' class="revoked"' : ""}><code>${esc(k.prefix)}…</code>${k.label ? ` <span>${esc(k.label)}</span>` : ""}${badge(k.kind === "live" ? "Live" : "Test", k.kind === "live" ? "ok" : "info", k.kind === "live" ? "Real buyers: real leads" : "Simulators: test leads, traces tagged eval")} <span class="muted small">created ${esc(ago(k.createdAt))}${k.revokedAt ? ` · revoked ${esc(ago(k.revokedAt))}` : k.lastUsedAt ? ` · last used ${esc(ago(k.lastUsedAt))}` : " · never used"}</span>${
+              `<li${k.revokedAt ? ' class="revoked"' : ""}><div class="key-text"><div><code>${esc(k.prefix)}…</code>${badge(k.kind === "live" ? "Live" : "Test", k.kind === "live" ? "ok" : "", k.kind === "live" ? "Real buyers: real leads" : "Simulators: test leads, traces tagged eval", true)}</div><span class="muted small">${k.label ? `${esc(k.label)} · ` : "No label · "}created ${esc(ago(k.createdAt))}${k.revokedAt ? ` · revoked ${esc(ago(k.revokedAt))}` : k.lastUsedAt ? ` · last used ${esc(ago(k.lastUsedAt))}` : " · never used"}</span></div>${
                 k.revokedAt
                   ? ""
-                  : ` <form class="inline" method="post" action="/admin/sellers/${slug}/keys/${k.id}/revoke" onsubmit="return confirm('Revoke this key? Anything using it stops working at once.')"><button class="btn ghost danger small" type="submit">Revoke</button></form>`
+                  : ` <form class="inline" method="post" action="/admin/sellers/${slug}/keys/${k.id}/revoke" onsubmit="return confirm('Revoke this key? Anything using it stops working at once.')"><button class="btn small" type="submit">Revoke</button></form>`
               }</li>`,
           )
           .join("")}</ul>`
       : "";
     return `<section class="card card-aside" id="keys">
-  <div class="card-head"><div><h2>Bot API</h2></div>${badge(plural(active.length, "active key"), active.length ? "info" : "", undefined, true)}</div>
+  <div class="card-head"><div><h2>Bot API</h2></div><a class="small" href="https://github.com/nitinsinghbalyan/chat-bot/blob/main/docs/BOT_API.md" target="_blank" rel="noopener">Reference ↗</a></div>
   <p class="card-desc">Lets another platform or a chat simulator talk to this bot. A <b>Live</b> key's chats save real leads; a <b>Test</b> key (the AI Assistant Auditor) saves test leads${tests ? ` (<a href="/admin/leads?seller=${slug}&amp;test=1">${tests} so far</a>)` : ""}. Both run the real journey.</p>
   <dl class="kv"><dt>Base URL</dt><dd><code>${esc(origin)}</code></dd><dt>Bot slug</dt><dd><code>${slug}</code></dd>${exportId ? `<dt>Seller id</dt><dd><code>${esc(exportId)}</code></dd>` : ""}<dt>Header</dt><dd><code>X-Bot-Key</code></dd><dt>Calls</dt><dd><code>GET /api/v1/bots/${slug}</code><br><code>POST /api/v1/bots/${slug}/conversations</code><br><code>POST /api/v1/bots/${slug}/chat</code></dd></dl>
   ${list}
@@ -565,7 +603,7 @@ export function mountAdmin(app: Express, d: AdminDeps) {
       <label class="check"><input type="radio" name="kind" value="live"> Live <span class="muted">· real buyers; real leads</span></label>
     </div>
     <button class="btn primary" type="submit">${icon("key")} Generate key</button>
-    <span class="small muted">${keys.length ? `${plural(keys.length, "key")} so far` : "No keys yet"}. <a href="https://github.com/nitinsinghbalyan/chat-bot/blob/main/docs/BOT_API.md" target="_blank" rel="noopener">API reference ↗</a></span>
+    <span class="small muted">${plural(active.length, "active key")}${keys.length > active.length ? `, ${keys.length - active.length} revoked` : ""}.</span>
   </form>
 </section>`;
   }
@@ -604,19 +642,14 @@ export function mountAdmin(app: Express, d: AdminDeps) {
       : "No MCAT file uploaded.";
     const faqLine = `FAQs: ${plural(m.faqs.product, "product FAQ")} in the KB JSON${m.faqs.productPriced ? ` (${m.faqs.productPriced} left out for stating a price)` : ""}.`;
     const cardLine = m.policyCard ? `Policy card: ${plural(m.policyCard.sections.length, "section")} kept (${esc(m.policyCard.sections.join(", "))})${m.policyCard.stripped ? `, ${m.policyCard.stripped} amounts or terms removed` : ""}.` : "No policy card uploaded.";
-    const warnFlag = (f: string) => /not in the MCAT file|no spec questions|in no category|No MCAT specifications file/i.test(f);
-    const notes = m.flags.length
-      ? `<div class="stack"><span class="overline">Notes to check</span><ul class="notes flags-list">${m.flags.map((f) => `<li class="${warnFlag(f) ? "warn" : "info"}">${icon(warnFlag(f) ? "warning" : "info", 18)}<span>${esc(f)}</span></li>`).join("")}</ul></div>`
-      : "";
     return `<section class="card mapping" id="mapping">
-  <div class="card-head"><div><h2>Knowledge mapping <span class="muted">${plural(m.categories.length, "category", "categories")} · ${m.flags.length ? `${plural(m.flags.length, "note")}` : "all mapped"}</span></h2><p class="card-desc">Each category's main MCAT and the questions asked when only the category is known. When the buyer names a product, its own MCAT's questions are used instead.</p></div><a class="btn ghost small" href="/admin/sellers/${slug}/mapping.json">mapping.json ${icon("external", 14)}</a></div>
+  <div class="card-head"><div><h2>Knowledge mapping <span class="muted">${plural(m.categories.length, "category", "categories")} · ${m.flags.length ? `<a href="#attention">${plural(m.flags.length, "note")}</a>` : "all mapped"}</span></h2><p class="card-desc">Each category's main MCAT and the questions asked when only the category is known. When the buyer names a product, its own MCAT's questions are used instead.</p></div><a class="btn ghost small" href="/admin/sellers/${slug}/mapping.json">mapping.json ${icon("external", 14)}</a></div>
   <div class="tiles">
     <div class="tile"><b class="tnum">${mf.uploaded ? mf.entries : "–"}</b><span>${mf.uploaded ? `MCAT entries, ${mf.usedById} used by products` : "no MCAT file uploaded"}</span></div>
     <div class="tile"><b class="tnum">${m.faqs.product}</b><span>product FAQs in the KB JSON</span></div>
     <div class="tile"><b class="tnum">${m.policyCard ? m.policyCard.sections.length : "–"}</b><span>${m.policyCard ? "policy-card sections kept" : "no policy card uploaded"}</span></div>
     <div class="tile"><b class="tnum">${mapped} / ${m.cards.length}</b><span>product cards mapped</span></div>
   </div>
-  ${notes}
   <p class="small muted">${fileLine} ${faqLine} ${cardLine}${m.looseProducts ? ` ${plural(m.looseProducts, "product")} in no category.` : ""}</p>
   <div class="stack">
     <details class="notes"><summary>${icon("right", 14)}<span>Categories, MCATs and questions</span></summary><div class="table-wrap"><table class="map"><thead><tr><th>Category</th><th>MCATs</th><th>Questions</th></tr></thead><tbody>${rows}</tbody></table></div></details>
@@ -680,7 +713,7 @@ export function mountAdmin(app: Express, d: AdminDeps) {
   function manageMenu(s: SellerContext): string {
     const slug = esc(s.config.slug);
     const canCrawl = !!d.recrawl && sellers.crawlUrls(s).length > 0;
-    return `<details class="menu"><summary class="btn" aria-haspopup="menu">Manage ${icon("chevron", 14)}</summary><div class="menu-list" role="menu">
+    return `<details class="menu"><summary class="btn primary" aria-haspopup="menu">Manage ${icon("chevron", 14)}</summary><div class="menu-list" role="menu">
 ${s.uploaded ? `<a role="menuitem" href="/admin/sellers/${slug}/kb.json">Download KB JSON</a>` : ""}
 <a role="menuitem" href="/admin/sellers/${slug}/prompts">Edit persona</a>
 <a role="menuitem" href="/admin/chats?seller=${slug}">Chats</a>
@@ -689,76 +722,76 @@ ${s.source === "admin" ? `<form method="post" action="/admin/sellers/${slug}/del
 </div></details>`;
   }
 
+  /** The seller page's header (avatar, name, ids, status chips, actions) and its stat strip. */
   function summaryCard(s: SellerContext, st: ReturnType<typeof sellerStats>, persona: ReturnType<typeof personaState>): string {
     const slug = esc(s.config.slug);
     const canCrawl = !!d.recrawl && sellers.crawlUrls(s).length > 0;
+    const rawId = s.uploaded?.view.kb.seller.seller_id;
+    const exportId = rawId === undefined || rawId === null || rawId === "" ? "" : String(rawId);
     const cell = (n: number | string | undefined, label: string, href?: string) =>
-      href ? `<a class="stat" href="${href}"><b class="tnum">${n ?? "–"}</b><span>${label}</span></a>` : `<div class="stat"><b class="tnum">${n ?? "–"}</b><span>${label}</span></div>`;
-    return `<section class="card summary" aria-label="Seller summary">
-  <div class="summary-top">
-    <div class="who"><span class="avatar lg" aria-hidden="true">${initialOf(s)}</span><div><div><h1>${esc(s.config.name)}</h1><span class="summary-meta">${slug} · ${sourceLabel(s)} · bot slug <code>${slug}</code></span></div>${sellerBadges(s, st, persona)}</div></div>
-    <div class="btn-row">
-      <a class="btn ghost" href="/s/${slug}/" target="_blank" rel="noopener">View site ${icon("external")}</a>
-      <form class="inline" method="post" action="/admin/sellers/${slug}/recrawl"><button class="btn outline" type="submit"${canCrawl ? "" : " disabled"}>${icon("refresh")} Re-crawl now</button></form>
-      ${manageMenu(s)}
-    </div>
+      href ? `<a class="stat" href="${href}"><b class="tnum">${n ?? "–"}</b><span>${label} · view →</span></a>` : `<div class="stat"><b class="tnum">${n ?? "–"}</b><span>${label}</span></div>`;
+    return `<header class="seller-head">
+  <span class="avatar xl" aria-hidden="true">${initialOf(s)}</span>
+  <div class="seller-id"><h1>${esc(s.config.name)}</h1><div class="seller-tags"><span class="mono-meta">${slug}${exportId ? ` · seller ${esc(exportId)}` : ""} · ${sourceLabel(s)}</span>${badge(engineOf(s) === "jev" ? "Jev only" : "Haiku", "", "Reply engine", true)}${sellerBadges(s, st, persona)}</div></div>
+  <div class="btn-row">
+    <a class="btn" href="/s/${slug}/" target="_blank" rel="noopener">View site ${icon("external", 14)}</a>
+    <form class="inline" method="post" action="/admin/sellers/${slug}/recrawl"><button class="btn" type="submit"${canCrawl ? "" : " disabled"}>${icon("refresh", 14)} Re-crawl</button></form>
+    ${manageMenu(s)}
   </div>
-  <div class="statbar">${cell(st.leads, "Leads", `/admin/leads?seller=${slug}`)}${cell(st.products, "Products")}${cell(st.categories, "Categories")}${cell(st.photos, "Photos")}${cell(st.videos, "Videos")}${cell(st.pdfs, "PDFs")}</div>
-</section>`;
+</header>
+<section class="card statbar" aria-label="Seller numbers">${cell(st.leads, st.leads === 1 ? "Lead" : "Leads", `/admin/leads?seller=${slug}`)}${cell(st.products, "Products")}${cell(st.categories, "Categories")}${cell(st.photos?.toLocaleString("en-IN"), "Photos")}${cell(st.videos?.toLocaleString("en-IN"), "Videos")}${cell(st.pdfs?.toLocaleString("en-IN"), "PDFs")}</section>`;
   }
 
-  function kbCard(s: SellerContext): string {
+  /** Needs attention: what to fix or check on this seller, from the crawl, persona, voice set-up and mapping notes. */
+  function attentionCard(s: SellerContext, persona: ReturnType<typeof personaState>): string {
     const slug = esc(s.config.slug);
-    const u = s.uploaded;
-    return `<section class="card" id="kb">
-  <div class="card-head"><div><h2>Knowledge base</h2><p class="card-desc">The seller export JSON the bot answers from. Replace it to refresh products, categories and FAQs.</p></div>
-  <div class="btn-row">${viewButton(s, "kb")}${u ? `<a class="btn outline small" href="/admin/sellers/${slug}/kb.json">${icon("download", 14)} Download</a>` : ""}${
-    u && s.source === "repo"
-      ? `<form class="inline" method="post" action="/admin/sellers/${slug}/kb/delete" onsubmit="return confirm('Remove the uploaded knowledge base? The bot goes back to the KB folder files.')"><button class="btn ghost danger small" type="submit">Remove</button></form>`
-      : ""
-  }</div></div>
-  <div class="strip">${u ? `<span class="dot ok"></span><b>JSON uploaded ${esc(ago(u.uploadedAt))}</b><span class="muted">${esc(fmtIST(u.uploadedAt))}</span>` : `<span class="dot"></span><b>Using the KB folder files</b><span class="muted">${plural(s.fileKb.productCards.length, "product card")}</span>`}</div>
-  <div class="dropzone" data-upload="/admin/sellers/${slug}/kb" data-slug="${slug}" data-done="/admin/sellers/${slug}?kb=1">
-    <input type="file" accept=".json,application/json" aria-label="${u ? "Replace" : "Upload"} the knowledge base JSON for ${esc(s.config.name)}">
-    <div class="dz-text">Drop a JSON file here or <b>choose a file</b> to ${u ? "replace" : "upload"} the knowledge base</div>
-    <span class="dz-sub">Seller export version 5.0 or 3.0</span>
-  </div>
-  <div class="dz-result" aria-live="polite"></div>
+    const items: { fix: boolean; text: string; href: string; link: string }[] = [];
+    if (s.lastCrawl?.status === "failed") items.push({ fix: true, text: `The last crawl failed: ${s.lastCrawl.message}`, href: "#catalogue", link: "See crawl" });
+    if (persona.label === "No persona") items.push({ fix: true, text: "No brand persona yet: the bot speaks with the common prompt only", href: `/admin/sellers/${slug}/prompts`, link: "Set up persona" });
+    if (db.getSetting(voiceAgentSetting(s.config.slug)) && !config.ELEVENLABS_API_KEY) items.push({ fix: true, text: "A voice agent is saved but the server has no ELEVENLABS_API_KEY, so calls are off", href: "#voice", link: "Voice set-up" });
+    for (const f of s.mapping?.flags ?? []) items.push({ fix: warnFlag(f), text: f, href: "#mapping", link: warnFlag(f) ? "Open mapping" : "Review" });
+    if (!items.length) return "";
+    items.sort((a, b) => Number(b.fix) - Number(a.fix));
+    return `<section class="card" id="attention">
+  <div class="card-head"><div><h2>Needs attention <span class="muted">${plural(items.length, "item")}${s.mapping?.flags.length ? " · from the last mapping check" : ""}</span></h2></div></div>
+  <ul class="att">${items.map((i) => `<li>${i.fix ? '<span class="tag warn">Fix</span>' : '<span class="tag">Check</span>'}<span class="att-text">${esc(i.text)}</span><a href="${i.href}">${i.link}</a></li>`).join("")}</ul>
 </section>`;
   }
 
   function catalogueCard(s: SellerContext, st: ReturnType<typeof sellerStats>): string {
-    const slug = esc(s.config.slug);
     const c = s.lastCrawl;
-    const canCrawl = !!d.recrawl && sellers.crawlUrls(s).length > 0;
-    const tiles = s.uploaded
-      ? `<div class="tile"><b class="tnum">${s.catalogue.size}</b><span>pages in total</span></div><div class="tile"><b class="tnum">${st.fromKb}</b><span>from the JSON</span></div><div class="tile"><b class="tnum">${s.crawled.length}</b><span>crawled</span></div>`
-      : `<div class="tile"><b class="tnum">${s.catalogue.size}</b><span>pages in total</span></div><div class="tile"><b>${esc(ago(s.crawledAt) || "never")}</b><span>crawled</span></div>`;
-    const status = c
-      ? `<div class="callout ${c.status === "ok" ? "ok" : c.status === "partial" ? "warn" : "err"}"><span class="label">${c.status === "ok" ? "OK" : c.status === "partial" ? "Partial" : "Failed"}</span><div><b>Last crawl ${esc(fmtIST(c.at))}</b> — ${esc(c.message)}${c.status === "partial" ? `<br><span class="muted">The previous catalogue was kept, so the bot still answers from the fuller set.</span>` : ""}</div></div>`
-      : `<div class="strip"><span class="dot"></span><span>${s.crawledAt ? `Last good crawl ${esc(fmtIST(s.crawledAt))}.` : "Not crawled yet."} Crawls run on start and every 24 hours.</span></div>`;
+    const total = s.catalogue.size;
+    const crawled = s.crawled.length;
+    const pct = total ? Math.min(100, Math.round((crawled / total) * 100)) : 0;
+    const chip = c ? badge(c.status === "ok" ? "Crawl OK" : c.status === "partial" ? "Crawl partial" : "Crawl failed", c.status === "ok" ? "ok" : c.status === "partial" ? "warn" : "err") : badge(s.crawledAt ? "Not run since restart" : "Not crawled yet");
+    const when = c ? `Last crawl ${esc(fmtIST(c.at))}` : s.crawledAt ? `Last good crawl ${esc(fmtIST(s.crawledAt))}` : "Crawls run on start and every 24 hours";
+    const detail = c
+      ? `<p class="small ${c.status === "ok" ? "muted" : c.status === "partial" ? "warn-text" : "err-text"}">${esc(c.message)}${c.status === "partial" ? " The previous catalogue was kept, so the bot still answers from the fuller set." : ""}</p>`
+      : "";
     return `<section class="card" id="catalogue">
-  <div class="card-head"><div><h2>Website catalogue</h2><p class="card-desc">Pages crawled from the seller's site to enrich the knowledge base.</p></div>
-  <form class="inline" method="post" action="/admin/sellers/${slug}/recrawl"><button class="btn outline small" type="submit"${canCrawl ? "" : " disabled"}>${icon("refresh", 14)} Re-crawl now</button></form></div>
-  <div class="tiles">${tiles}</div>
-  ${status}
+  <div class="card-head"><div><h2>Website catalogue</h2></div>${chip}</div>
+  <div class="progress-line"><span><b class="tnum">${crawled.toLocaleString("en-IN")}</b> of ${total.toLocaleString("en-IN")} pages crawled</span><span class="muted small">${when}</span></div>
+  <div class="progress" role="img" aria-label="${crawled} of ${total} pages crawled"><span style="width:${pct}%"></span></div>
+  <p class="muted small">${total.toLocaleString("en-IN")} pages in total${s.uploaded ? `, ${st.fromKb.toLocaleString("en-IN")} listed in the knowledge base JSON` : ""}${total > crawled ? ` · ${(total - crawled).toLocaleString("en-IN")} not reached yet` : ""}. Pages crawled from the seller's site enrich the knowledge base.</p>
+  ${detail}
 </section>`;
   }
 
   function personaCard(s: SellerContext, persona: ReturnType<typeof personaState>): string {
     const slug = esc(s.config.slug);
     return `<section class="card card-aside" id="persona">
-  <div><h2>Brand persona</h2><p class="card-desc">${persona.text ? esc(persona.text.length > 160 ? `${persona.text.slice(0, 160)}…` : persona.text) : "No brand persona yet: the bot uses the common prompt only."}</p></div>
-  <a class="btn outline" href="/admin/sellers/${slug}/prompts">${persona.text ? "Edit persona" : "Set up persona"}</a>
+  <div class="card-head"><div><h2>Brand persona</h2></div>${persona.text ? badge(persona.label.replace("Persona: ", ""), persona.tone) : ""}</div>
+  <p class="card-desc">${persona.text ? esc(persona.text.length > 160 ? `${persona.text.slice(0, 160)}…` : persona.text) : "No persona yet. Give the bot this seller's tone, greeting and the words it should prefer."}</p>
+  <a class="btn${persona.text ? "" : " primary"} self-start" href="/admin/sellers/${slug}/prompts">${persona.text ? "Edit persona" : "Set up persona"}</a>
 </section>`;
   }
 
   function dangerCard(s: SellerContext): string {
     if (s.source !== "admin") return "";
     const slug = esc(s.config.slug);
-    return `<section class="card card-aside" id="remove">
-  <div><h2>Remove this seller</h2><p class="card-desc">Deletes the bot, its knowledge base, extra files and API keys. Leads are kept.</p></div>
-  <form method="post" action="/admin/sellers/${slug}/delete" onsubmit="return confirm('Delete ${esc(s.config.name).replace(/'/g, "\\'")}? Its website and bot stop working. Leads and chats are kept.')"><button class="btn danger" type="submit">Delete seller</button></form>
+    return `<section class="danger-row" id="remove">
+  <div><b>Remove this seller</b><span class="muted small">Deletes the bot, knowledge base, files and keys. Leads are kept.</span></div>
+  <form method="post" action="/admin/sellers/${slug}/delete" onsubmit="return confirm('Delete ${esc(s.config.name).replace(/'/g, "\\'")}? Its website and bot stop working. Leads and chats are kept.')"><button class="btn danger-outline" type="submit">Remove</button></form>
 </section>`;
   }
 
@@ -795,7 +828,7 @@ ${s.source === "admin" ? `<form method="post" action="/admin/sellers/${slug}/del
 ${sellerFlash(s, req.query)}
 ${summaryCard(s, st, persona)}
 <div class="cols">
-  <div class="cols-main">${kbCard(s)}${filesCard(s)}${mappingCard(s)}${catalogueCard(s, st)}${unansweredCard(s)}</div>
+  <div class="cols-main">${attentionCard(s, persona)}${sourcesCard(s)}${mappingCard(s)}${catalogueCard(s, st)}${unansweredCard(s)}</div>
   <aside class="cols-aside">${engineCard(s)}${voiceCard(s, origin)}${keysCard(s, origin, st.keys)}${personaCard(s, persona)}${dangerCard(s)}</aside>
 </div>
 <p class="note">Bot slug <code>${slug}</code> · website <a href="/s/${slug}/" target="_blank" rel="noopener">/s/${slug}/</a></p>
@@ -1120,17 +1153,16 @@ ${DROPZONE_SCRIPT}
     const current = engineOf(s);
     const blocked = !s.uploaded ? "Needs the knowledge base JSON." : !d.jev?.hasKey ? "Needs a Jev key on the server (JEV_API_KEY)." : "";
     const option = (value: ReplyEngine, label: string, desc: string) =>
-      `<label class="check"><input type="radio" name="engine" value="${value}"${current === value ? " checked" : ""}${value === "jev" && blocked ? " disabled" : ""}> ${label} <span class="muted">· ${desc}</span></label>`;
+      `<label class="opt"><input type="radio" name="engine" value="${value}"${current === value ? " checked" : ""}${value === "jev" && blocked ? " disabled" : ""}><span><b>${label}</b><span class="muted small">${desc}</span></span></label>`;
     return `<section class="card card-aside" id="engine">
   <div class="card-head"><div><h2>Reply engine</h2></div>${badge(current === "jev" ? "Jev only" : "Haiku", current === "jev" ? "info" : "")}</div>
-  <p class="card-desc">Who writes this bot's replies. <b>Jev only</b> uses no LLM: Jev reads each message and the bot answers from fixed English or Hinglish replies, built from the seller's products and spec questions.</p>
   <form class="engine-form" method="post" action="/admin/sellers/${slug}/engine">
     <div class="kind-choice" role="radiogroup" aria-label="Reply engine">
-      ${option("haiku", "Haiku", "Claude writes each reply")}
-      ${option("jev", "Jev only", "no LLM; template replies")}
+      ${option("haiku", "Haiku", "Claude writes each reply from the seller's products and spec questions")}
+      ${option("jev", "Jev only", "No LLM: fixed English or Hinglish template replies")}
     </div>
     <button class="btn small primary" type="submit">Save</button>
-    ${blocked ? `<p class="small muted">${esc(blocked)}</p>` : ""}
+    ${blocked ? `<p class="small muted">Jev only: ${esc(blocked)}</p>` : ""}
   </form>
 </section>`;
   }
@@ -1155,24 +1187,33 @@ ${DROPZONE_SCRIPT}
     const hasKey = !!config.ELEVENLABS_API_KEY;
     const on = !!agent && hasKey;
     const sayPrice = db.getSetting(voicePriceSetting(s.config.slug)) !== "off";
+    const row = (label: string, sub: string, ctl: string) => `<div class="sw-row"><span><b>${label}</b><span class="muted small">${sub}</span></span>${ctl}</div>`;
     return `<section class="card card-aside" id="voice">
-  <div class="card-head"><div><h2>Voice calls</h2></div>${badge(on ? "On" : agent ? "Needs the key" : "Off", on ? "ok" : agent ? "warn" : "")}</div>
-  <p class="card-desc">The chat's <b>mic button</b> starts a live voice call inside the chat: the conversation, buttons, product, video and brochure cards and the summary show in the chat as it happens. ElevenLabs listens and speaks; this bot writes every reply, from the same knowledge base and chat. Set up in docs/VOICE.md.</p>
-  <dl class="kv voice-kv"><dt>Custom LLM URL</dt><dd><code>${esc(origin)}/api/v1/bots/${slug}/voice/v1</code></dd><dt>Model id</dt><dd><code>${VOICE_MODEL_ID}</code></dd><dt>API key</dt><dd>a <b>Live</b> key from the Bot API card, saved as a secret on the agent</dd><dt>System prompt</dt><dd><code>Sales assistant for ${esc(s.config.name)}. ${esc(VOICE_PROMPT_LINE)}</code><br><span class="small muted">Paste exactly: the call id line is how each turn finds its call.</span></dd><dt>First message</dt><dd><code>${esc(voiceGreeting(s.config.name))}</code><br><span class="small muted">The call asks the need first and takes the mobile at the end, without an OTP. The rules are in <code>prompts/voice.md</code>.</span></dd></dl>
+  <div class="card-head"><div><h2>AI sales agent (voice)</h2></div>${badge(on ? "On" : agent ? "Needs the key" : "Off", on ? "ok" : agent ? "warn" : "")}</div>
+  <p class="card-desc">One agent, three journeys. It uses this bot's persona and knowledge base, and every call ends as a lead with notes. ElevenLabs listens and speaks; this bot writes every reply.</p>
+  <div class="sw-list">
+    ${row("Website and catalogue", "The mic button in the chat widget: the call shows in the chat as it happens", `<input class="sw" type="checkbox" role="switch" disabled${on ? " checked" : ""} aria-label="Website and catalogue calls" title="On when an agent id is saved and the server has the ElevenLabs key">`)}
+    ${row("Unanswered PNS calls", "Picks up after the seller's ring time", `<span class="tag">Coming soon</span>`)}
+    ${row("BuyLead callback", "Calls the buyer within 5 min of consumption", `<span class="tag">Coming soon</span>`)}
+    ${row("Discounts, negotiation, freight", "Always the seller's call: noted on the lead, never promised", `<span class="tag">${icon("lock", 12)} Seller only</span>`)}
+  </div>
   ${hasKey ? "" : `<p class="small warn-text">Add <code>ELEVENLABS_API_KEY</code> on the server to turn calls on.</p>`}
   <form class="voice-form" method="post" action="/admin/sellers/${slug}/voice">
-    <label for="voice-agent">ElevenLabs agent id</label>
-    <input id="voice-agent" type="text" name="agent" maxlength="80" value="${esc(agent)}" placeholder="agent_…" pattern="[A-Za-z0-9_-]*">
-    <button class="btn small primary" type="submit">Save</button>
+    <label for="voice-agent" class="lbl">ElevenLabs agent id</label>
+    <div class="input-row"><input id="voice-agent" type="text" name="agent" maxlength="80" value="${esc(agent)}" placeholder="agent_…" pattern="[A-Za-z0-9_-]*"><button class="btn primary" type="submit">Save</button></div>
   </form>
   <form class="voice-form" method="post" action="/admin/sellers/${slug}/voice-price">
-    <span class="overline">Listed price on calls</span>
+    <span class="lbl">Listed price on calls</span>
     <div class="kind-choice" role="radiogroup" aria-label="Listed price on calls">
       <label class="check"><input type="radio" name="price" value="on"${sayPrice ? " checked" : ""}> Say it <span class="muted">· the listed rate, as indicative</span></label>
       <label class="check"><input type="radio" name="price" value="off"${sayPrice ? "" : " checked"}> Don't <span class="muted">· our team shares every price</span></label>
     </div>
     <button class="btn small" type="submit">Save</button>
   </form>
+  <details class="notes"><summary>${icon("right", 14)}<span>Set up the agent in ElevenLabs</span></summary>
+  <dl class="kv voice-kv"><dt>Custom LLM URL</dt><dd><code>${esc(origin)}/api/v1/bots/${slug}/voice/v1</code></dd><dt>Model id</dt><dd><code>${VOICE_MODEL_ID}</code></dd><dt>API key</dt><dd>a <b>Live</b> key from the Bot API card, saved as a secret on the agent</dd><dt>System prompt</dt><dd><code>Sales assistant for ${esc(s.config.name)}. ${esc(VOICE_PROMPT_LINE)}</code><br><span class="small muted">Paste exactly: the call id line is how each turn finds its call.</span></dd><dt>First message</dt><dd><code>${esc(voiceGreeting(s.config.name))}</code><br><span class="small muted">The call asks the need first and takes the mobile at the end, without an OTP. The rules are in <code>prompts/voice.md</code>; set-up in docs/VOICE.md.</span></dd></dl>
+  </details>
+  <p class="muted small">Every call is recorded with a transcript in <a href="/admin/chats?seller=${slug}">Chats</a>.</p>
 </section>`;
   }
 
