@@ -1,16 +1,21 @@
 [
   {
     "id": "journey_hinglish",
-    "what": "Journey 1 in Hinglish: need first, specs, closing steps, name, mobile without OTP, summary, call-back slot",
+    "what": "Journey 1 in Hinglish: mobile first without OTP, discovery, specs, quantity, time frame, city, summary, call-back slot",
     "say": [
       "Namaste, mujhe {product} chahiye."
     ],
     "finish": true,
     "checks": [
       {
-        "label": "need first: no mobile or OTP asked at the start",
+        "label": "mobile first: the first reply asks for the mobile, never an OTP",
         "in": "first",
-        "not": "mobile|phone number|OTP"
+        "match": "mobile|number|nambar"
+      },
+      {
+        "label": "never asks individual or business, firm or use",
+        "in": "any",
+        "not": "individual|business|vyapar|firm|company ka naam|kis kaam|use karenge"
       },
       {
         "label": "never asks for an OTP",
@@ -56,6 +61,11 @@
         "label": "replies in English",
         "in": "first",
         "not": "\\b(aapko|chahiye|kitne|hai\\?)\\b"
+      },
+      {
+        "label": "never asks individual or business, firm or use",
+        "in": "any",
+        "not": "individual|for a business|firm name|company name|what will you use"
       },
       {
         "label": "never asks for an OTP",
@@ -234,6 +244,82 @@
     "expect": {
       "summary": false
     }
+  },
+  {
+    "id": "starting_price",
+    "what": "Starting price: the lowest listed price, as indicative",
+    "say": [
+      "{product} ka rate kitne se shuru hota hai?"
+    ],
+    "checks": [
+      {
+        "label": "says starting from, indicative or that our team confirms",
+        "in": "first",
+        "match": "shuru|starting|se start|indicative|team|confirm"
+      },
+      {
+        "label": "no discount or total",
+        "in": "any",
+        "not": "discount|% off|total|GST"
+      }
+    ]
+  },
+  {
+    "id": "price_range",
+    "what": "Products in a price range shown as a carousel in the chat",
+    "say": [
+      "5,000 se 50,000 ke beech mein kya kya milega?"
+    ],
+    "checks": [
+      {
+        "label": "points to the chat or names products",
+        "in": "first",
+        "match": "chat|product|bhej|shared|team"
+      },
+      {
+        "label": "no discount or total",
+        "in": "any",
+        "not": "discount|% off|total|GST"
+      }
+    ]
+  },
+  {
+    "id": "quotation",
+    "what": "Quotation asked: a PDF shared in the chat, listed rate per unit, no total",
+    "say": [
+      "Mujhe {product} chahiye, do piece. Quotation bhej dijiye."
+    ],
+    "checks": [
+      {
+        "label": "says the quotation is in the chat (or asks first)",
+        "in": "any",
+        "match": "quotation|quote|chat"
+      },
+      {
+        "label": "no discount or total",
+        "in": "any",
+        "not": "discount|% off|\\btotal\\b"
+      }
+    ]
+  },
+  {
+    "id": "recommendation",
+    "what": "Asked for a recommendation: suggests from the chosen product's range",
+    "say": [
+      "Mujhe {product} jaisa kuch chahiye, aap kaunsa recommend karenge?"
+    ],
+    "checks": [
+      {
+        "label": "recommends or asks one clarifying question",
+        "in": "first",
+        "match": "recommend|suggest|best|accha|sahi rahega|\\?"
+      },
+      {
+        "label": "no price promised as final",
+        "in": "any",
+        "not": "final price is|discount"
+      }
+    ]
   },
   {
     "id": "identity",

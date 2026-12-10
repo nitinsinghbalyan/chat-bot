@@ -41,14 +41,9 @@ const GENERIC = new Set(
 /** Distinctive words, cut to 5 letters so "shear" and "shearing" count as one. */
 const words = (t: string) => (t.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) => !GENERIC.has(w)).map((w) => w.slice(0, 5));
 
-/** At most this many spec questions on a voice call (the first ones: must-ask specs come first). */
-export const VOICE_MAX_ISQS = 5;
-
-/** The chat's current plan: its category's questions for its MCAT (on a voice call, only the first few). */
-export const currentPlan = (lead: LeadState, src: IsqSource) => {
-  const plan = lead.category || lead.cardId ? src.plan(lead.category ?? "", lead.mcatId ?? null, lead.cardId ?? null) : null;
-  return plan && (lead.channel === "voice" || lead.called) && plan.isqs.length > VOICE_MAX_ISQS ? { ...plan, isqs: plan.isqs.slice(0, VOICE_MAX_ISQS) } : plan;
-};
+/** The chat's current plan: its category's questions for its MCAT (calls ask the same ones as the chat). */
+export const currentPlan = (lead: LeadState, src: IsqSource) =>
+  lead.category || lead.cardId ? src.plan(lead.category ?? "", lead.mcatId ?? null, lead.cardId ?? null) : null;
 
 /**
  * True while the bot collects the firm name, time frame or delivery city (spec questions done,

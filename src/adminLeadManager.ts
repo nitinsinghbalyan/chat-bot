@@ -455,7 +455,12 @@ export function mountLeadManager(app: Express, d: LeadManagerDeps) {
       ...(l.buyerAsked ?? []).map((a) => `<div class="lm-kv"><dt>${esc(ASKED[a] ?? a)}</dt><dd>Asked · your call</dd></div>`),
       isCall(l) ? `<div class="lm-kv"><dt>Rate</dt><dd>${sayPrice ? "Listed rate only, said as indicative" : "Not said: your team shares every price"}</dd></div>` : `<div class="lm-kv"><dt>Rate</dt><dd>Not said in chat: your team shares the price</dd></div>`,
     ];
-    const left = `${kv("Product", l.product)}${reqs.map(([k, v]) => kv(k, v)).join("")}${kv("Quantity", l.quantity)}${kv("Application", l.application)}${kv("Buyer", [l.buyerType, l.firm].filter(Boolean).join(" · ") || undefined)}`;
+    // Quotations the agent shared on a call (share_quotation): listed rate per unit, indicative.
+    const quotes = l.chatId ? d.db.chatQuotations(l.chatId) : [];
+    const quoteRow = quotes.length
+      ? `<div class="lm-kv"><dt>Quotation sent</dt><dd>${quotes.map((q) => `<a class="lm-link" href="/s/${esc(s.config.slug)}/quotation/${esc(q.token)}.pdf" target="_blank" rel="noopener">${esc(q.number)} (PDF)</a>`).join(", ")}</dd></div>`
+      : "";
+    const left = `${kv("Product", l.product)}${reqs.map(([k, v]) => kv(k, v)).join("")}${kv("Quantity", l.quantity)}${kv("Application", l.application)}${kv("Buyer", [l.buyerType, l.firm].filter(Boolean).join(" · ") || undefined)}${quoteRow}`;
     const right = `${kv("Time frame", l.timeframe)}${kv("Delivery", l.city)}${kv("Callback", l.callback)}${kv("Language", l.language ? LANG[l.language] ?? l.language : undefined)}${kv(
       "Mobile",
       l.mobile,

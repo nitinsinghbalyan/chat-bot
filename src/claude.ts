@@ -12,7 +12,7 @@ import type { JevService } from "./jev.js";
 import type { CallRecord, ProductPicks } from "./productPick.js";
 import type { Session } from "./session.js";
 import type { MediaCard } from "./media.js";
-import { describeLeadStatus, executeTool, toolDefinitions, voiceToolDefinitions, type EnquirySummary, type LeadSink, type MediaSharer, type PreviousLead } from "./tools.js";
+import { describeLeadStatus, executeTool, toolDefinitions, voiceToolDefinitions, type EnquirySummary, type LeadSink, type MediaSharer, type PreviousLead, type QuoteMaker } from "./tools.js";
 import { costDetails, noTracing, OTP_MASK, usageDetails, type Observation, type TraceSink } from "./tracing.js";
 
 export type AskFor = "mobile" | "otp" | "name" | null;
@@ -41,6 +41,8 @@ export interface ChatDeps {
   isqs?: IsqSource | null;
   /** Jev product pick (src/jev.ts): when on and sure, it decides the chat's product; off by default. */
   jev?: JevService | null;
+  /** Voice calls: stores a quotation (share_quotation) and returns its PDF card. */
+  makeQuote?: QuoteMaker;
 }
 
 export interface TurnCallbacks {
@@ -194,12 +196,12 @@ export async function runTurn(
   }
 
   const trace = deps.trace ?? noTracing;
-  // A call: need first, the mobile at the end without an OTP, at most a few spec questions (tools.ts, isqTracker.ts).
+  // A call: the mobile first without an OTP, then the need, its spec questions, quantity, time frame and city (tools.ts).
   // A chat can start a call and go back to typing, so the channel is set for each turn.
   if (opts.voice) {
     session.lead.channel = "voice";
     session.lead.called = true;
-    // A number typed in the chat but never verified: a call has no OTP, so it asks for the mobile at the end instead.
+    // A number typed in the chat but never verified: a call has no OTP, so it asks for the mobile again (save_mobile).
     if (session.lead.stage === "otp_sent" || session.lead.stage === "locked") {
       session.lead.stage = "none";
       session.lead.mobile = undefined;
@@ -356,7 +358,16 @@ export async function runTurn(
         const savedBefore = session.lead.saved ?? session.lead.stage === "captured";
         const tool = trace.start(tu.name, "tool", { input: tu.name === "verify_otp" ? { otp: OTP_MASK } : tu.input });
         // save_lead also sets the chat's product from the named one and marks the questions it answers (tools.ts).
-        const r = executeTool(session, tu.name, tu.input, { saveLead: deps.saveLead, pageUrl: opts.pageUrl, shareMedia: deps.shareMedia, isqs, previousLead: deps.previousLead });
+        const r = executeTool(session, tu.name, tu.input, {
+          saveLead: deps.saveLead,
+          pageUrl: opts.pageUrl,
+          shareMedia: deps.shareMedia,
+          isqs,
+          previousLead: deps.previousLead,
+          catalogue: deps.catalogue,
+          sayPrices,
+          makeQuote: deps.makeQuote,
+        });
         if (r.ui?.chips) {
           chips = r.ui.chips;
           markAsked(session.lead, plan(), r.ui.chips);
@@ -364,6 +375,8 @@ export async function runTurn(
         if (r.ui?.summary) summary = r.ui.summary;
         // save_mobile on a call: the reply may read the buyer's own number back.
         if (session.lead.mobile) filter.allowPhone(session.lead.mobile);
+        // find_products / share_quotation on a call: the listed prices they looked up may now be said.
+        if (sayPrices && r.allowPrices?.length) filter.allowPrices(r.allowPrices);
         if (r.ui?.cards) for (const c of r.ui.cards) if (cards.length < 12 && !cards.some((x) => x.url === c.url && x.type === c.type)) cards.push(c);
         if (tu.name === "save_lead" && !r.isError) leadEvents.push(savedBefore ? "updated" : "captured");
         tool.update({

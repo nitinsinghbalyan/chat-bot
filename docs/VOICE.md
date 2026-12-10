@@ -10,7 +10,7 @@ Code: `src/voice.ts` (endpoints), `public/widget.js` (the mic button, call bar a
 2. The widget starts the call with the ElevenLabs browser SDK (`Conversation.startSession({ signedUrl, dynamicVariables: { session_id: <call id> } })`). The SDK's browser build is served from this server at `/vendor/elevenlabs-client.js`.
 3. On each turn, ElevenLabs calls the agent's **Custom LLM**: `POST <this server>/api/v1/bots/<slug>/voice/v1/chat/completions`, OpenAI format, streamed.
    - It sends the whole conversation, starting with the agent's system prompt. That prompt carries the line `Call id: {{session_id}}`, which ElevenLabs fills with the page's session id, so the server knows which call each turn belongs to. (The server also reads `elevenlabs_extra_body.sessionId`, but the page doesn't send it: ElevenLabs closes the call at once when the agent doesn't allow that override.) If a call ends without the buyer ending it, the page shows why and reports it to the server log as `[voice] call ended for <slug>: …`.
-   - The buyer's newest words become one bot turn in the chat's session, with the call rules on (`prompts/voice.md`). The channel is set per turn: typed messages after the call follow the chat's rules again. A mobile typed in the chat but not yet verified with the OTP is dropped on the call (there's no OTP on a call): the call asks for it at the end.
+   - The buyer's newest words become one bot turn in the chat's session, with the call rules on (`prompts/voice.md`). The channel is set per turn: typed messages after the call follow the chat's rules again. A mobile typed in the chat but not yet verified with the OTP is dropped on the call (there's no OTP on a call): the call asks for it again, first.
    - The reply streams back as SSE `data: {...}` chunks, ending with `data: [DONE]`.
    - If the first words take more than 0.9 s, a short filler ("Okay... ") is spoken first.
    - If ElevenLabs asks again for words already answered, the same reply is replayed and nothing runs twice.
@@ -23,14 +23,22 @@ Every call is in `/admin/chats` under **Voice call**, and in Langfuse with the t
 
 The call rules are in `prompts/voice.md` (sent with every turn of a call). They follow the *Voice AI Sales Agent* concept note (Journey 1).
 
-- **Opening:** "Namaste! I'm the AI assistant for <seller>. Which product are you looking for?" (the agent's first message; the server says the same when the agent has none).
-- **Need first, no OTP:** the call goes product → its spec questions (at most 5, must-ask first) → use/application (a server step on calls) → quantity → individual or business (+ firm) → time frame → delivery city → **name** → **mobile**. The bot saves the mobile with `save_mobile` (no OTP) and reads it back in two groups of digits. The lead is saved as soon as the name and mobile are in, marked **Call, no OTP** in Leads (`mobileVerified` = no in the CSV). The server refuses the summary until the mobile is saved.
+- **Opening:** "Namaste! I'm the AI assistant for <seller>. How can I help you today?" (the agent's first message; the server says the same when the agent has none). It doesn't ask for the product, since the call takes the mobile first.
+- **Mobile first, then discovery, no OTP** (Nitin, Dec 10): **mobile** → **name** (if unknown) → the product → **all** its spec questions (`<spec_questions>`: the product card's must-ask specs, else its MCAT file's, else the products'; the same plan as the chat, no cap) → quantity → time frame (buttons) → delivery city → summary in the chat, read back in one sentence. The server's `<lead_status>` names each next step (`nextAsk`, `closingStep`, `contactStep` in `src/tools.ts`).
+  - The bot saves the mobile with `save_mobile` (no OTP) and reads it back in two groups of digits. If the chat already has a verified mobile, it isn't asked again. The lead is saved as soon as the mobile and name are in, marked **Call, no OTP** in Leads (`mobileVerified` = no in the CSV).
+  - Never asked on a call: individual or business, the firm name, or the use/application. Saved if the buyer says them.
+  - A buyer who declines the number isn't asked again: `<lead_status>` names the next discovery step too. The server refuses the summary until the city and the mobile are in.
   - Numbers said as words ("nine eight seven…", "ek do teen…", "double five") are read as digits, also in Hindi script ("नौ आठ सात…", "डबल पांच", "९८७६…") for an agent set to Hindi.
 - **Spoken style:** 1–2 short sentences, Hinglish in Roman script for Hindi speakers, read-backs of quantity and key sizes ("Paanch hazaar pieces, 75 mm. Sahi hai?"), the summary read in one sentence, one clarifying question for a vague ask.
 - **Price:** on a call only, the bot may say a product's **listed rate as indicative** ("listed at ₹ 4,50,000 per piece; it's indicative, our team confirms the final quote").
-  - The rate comes from the seller's export (`price_text`), and the output guardrail lets through only those listed amounts.
-  - Never a discount, a competitor match, a rate lock, a GST rate, freight or a total. A discount said in a reply ("10% off", "discount de denge", "we'll match the price") is replaced by the price guardrail, on calls and in chat.
-  - In the widget and the Bot API, the bot still never states a price.
+  - The rate comes from the seller's export (`price_text`), and the output guardrail lets through only those listed amounts (and the buyer's own range when they asked for one).
+  - **Starting price** ("kitne se shuru hota hai"): the `find_products` tool (calls only) lists the matching products with a listed price, cheapest first; the bot says the lowest as "starting from", indicative.
+  - **Price range** ("5,000 se 6,000 ke beech"): `find_products` with `min_price` / `max_price` shows up to 6 matching products as a **carousel** in the chat (a listed range counts when it overlaps). Code: `src/quotation.ts`.
+  - **Quotation** ("quotation bhejiye"): `share_quotation` (calls only) makes a one-page **PDF** and shows it in the chat as a document card: seller, quote no. (`Q-<date>-<4>`), date, buyer name, product, the chosen specs, quantity, the **listed rate per unit (indicative)** and "Final price, GST and freight confirmed by our team". **No total, no discount.** Stored in the `quotations` table, served at `/s/<slug>/quotation/<token>.pdf` (unguessable link, not indexed); Lead Manager shows it on the lead as **Quotation sent**. With the seller's price switch off, the quotation has no rate.
+  - Never a discount, a competitor match, a rate lock, a GST rate, freight, a rate times the quantity or a total. A discount said in a reply ("10% off", "₹5,000 ka discount", "discount de denge", "we'll match the price") is replaced by the price guardrail, on calls and in chat.
+  - In the widget and the Bot API, the bot still never states a price, and these tools aren't offered.
+- **Recommendations:** asked what to buy, the bot shares the chosen product with its related products (`share_media`, `include_related`) and names the one or two that fit what the buyer said.
+- **Logistics:** answered from the FAQ or the seller's policy when they cover it, otherwise "our team arranges delivery and confirms freight and timing"; noted in `buyer_asked`.
 - **Buttons and cards:** read out, and shown in the chat.
 - **Seller switch:** the Voice calls card's **Listed price on calls** (Say it / Don't). With "Don't", the call gets no listed rates and says our team shares the price (setting `voice_price:<slug>`).
 
@@ -40,7 +48,7 @@ From the concept note's smart capabilities, in `prompts/system.md` ("Handling th
 
 | Capability | How |
 |---|---|
-| Use / application | asked once if no spec question covered it; `application` on the lead, "Use" on the summary |
+| Use / application | chat: asked once if no spec question covered it; calls: never asked, kept if said; `application` on the lead, "Use" on the summary |
 | Quantity from an area | `estimate_quantity` tool: area (sq ft / sq m) and piece size → pieces rounded up, +5% wastage; said as approximate |
 | Related product | one suggestion from the seller's own sources, once; `related_product` if the buyer wants it ("Also interested in") |
 | Discount, freight, delivery date, samples, site visit, payment terms | "our team will discuss it"; noted in `buyer_asked` (the list adds up across saves); a promised discount is replaced by guardrail G1 |
@@ -54,7 +62,7 @@ Leads shows these under each lead's requirements (Use, Also, Asked for, Call bac
 
 ## Test calls without a phone (voice simulator)
 
-`npm run voice:sim` plays scripted calls against a running bot's voice endpoint, the way ElevenLabs sends them (the whole call each turn, the `Call id` line), one per scenario in `sim/voice-scenarios.json`. Each scenario checks one capability: the Hinglish and English journeys (need first, no OTP, mobile read back, summary, call-back slots), price, discount, freight and delivery asks, a vague ask, a job seeker, a sales pitch, a product not listed, a question the sources can't answer, a buyer who won't give a mobile, and "are you a person?".
+`npm run voice:sim` plays scripted calls against a running bot's voice endpoint, the way ElevenLabs sends them (the whole call each turn, the `Call id` line), one per scenario in `sim/voice-scenarios.json`. Each scenario checks one capability: the Hinglish and English journeys (mobile first, no OTP, mobile read back, no buyer-type question, summary, call-back slots), price, starting price, a price range, a quotation, a recommendation, discount, freight and delivery asks, a vague ask, a job seeker, a sales pitch, a product not listed, a question the sources can't answer, a buyer who won't give a mobile, and "are you a person?".
 
 ```
 BOT_KEY=<a Test key of the seller> npm run voice:sim -- --base https://<host> --seller <slug> --product "<a product it sells>" [--scenario price] [--out runs/voice.json]
@@ -71,7 +79,7 @@ The buyer is scripted (no Anthropic key needed) and answers the bot's last quest
    | Setting | Value |
    |---|---|
    | System prompt | **required, exactly:** `Sales assistant for <seller>. Call id: {{session_id}}` (the **Voice calls** card shows it to copy). Replace any template persona. The bot's own prompts write the replies; this line only tells the server which call each turn belongs to. Without it every turn is refused with HTTP 400 |
-   | First message | "Namaste! I'm the AI assistant for <seller>. Which product are you looking for?" (the **Voice calls** card shows it to copy). No tags like `[warmly]`. If left empty, the server says this itself on the first turn |
+   | First message | "Namaste! I'm the AI assistant for <seller>. How can I help you today?" (the **Voice calls** card shows it to copy; changed Dec 10, since calls now take the mobile first). No tags like `[warmly]`. If left empty, the server says this itself on the first turn |
    | Voice mode | **Custom**. Realtime is speech-to-speech and skips this bot |
    | Voices | any voice the seller likes |
    | Language | English, or **Hindi with Hinglish Mode** for Indian buyers (the bot replies in the buyer's language; Hindi-script numbers are read at login) |

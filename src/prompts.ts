@@ -16,7 +16,7 @@ export function sharedGuardrails(): string {
   return readPrompt("guardrails.md").trim();
 }
 
-/** The rules for a voice call (prompts/voice.md): need first, the mobile at the end without an OTP, spoken style, listed prices. */
+/** The rules for a voice call (prompts/voice.md): the mobile first without an OTP, then discovery; spoken style; listed prices, price range and quotation. */
 export function voiceRules(): string {
   return readPrompt("voice.md").trim();
 }
