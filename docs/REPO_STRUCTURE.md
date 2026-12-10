@@ -36,7 +36,7 @@ chat-bot/
 │   ├── system.md              Common system prompt template: role, journey (mobile → OTP → name → ISQs → summary), sources incl. policy card, tools, trusted tags
 │   ├── guardrails.md          The 9 guardrails G1–G9 (price, grounding, phones, OTP, …)
 │   ├── user.md                Per-turn wrapper text added to each buyer message
-│   └── voice.md               Voice call rules (need first, mobile without OTP, spoken style, listed price), sent with each call turn
+│   └── voice.md               Voice call rules (mobile first without OTP, then discovery; spoken style; listed price, price range, quotation), sent with each call turn
 │
 ├── kb/sellers/<slug>/         Repo sellers (admin sellers live on the data disk instead)
 │   └── jayshree-machinetools/
@@ -75,7 +75,7 @@ chat-bot/
 │   ├── voice.ts         ~290  Voice calls: ElevenLabs Custom LLM endpoint (SSE), signed call URLs, the panel's side channel
 │   ├── botKeys.ts        ~20  Bot API keys: generate, hash, shape check
 │   ├── claude.ts        ~370  The chat turn loop: builds per-turn blocks, streams Claude, runs tools, ends on show_options
-│   ├── tools.ts         ~370  Tool definitions and handlers: save_lead (with the completion guard `notComplete`), show_options, share_media; lead status text; summary card
+│   ├── tools.ts         ~370  Tool definitions and handlers: save_lead (with the completion guard `notComplete`), show_options, share_media, and on calls save_mobile, find_products, share_quotation; lead status text; summary card
 │   ├── guardrails.ts    ~260  Code guardrails that back the prompt: price scrub, phone allow-list, OTP/save rules, logging
 │   ├── session.ts       ~160  In-memory chat state: chat id, lead stage, category, asked ISQs, usage and cost
 │   ├── db.ts            ~480  SQLite (better-sqlite3): sessions, transcript, leads (+ test flag), guardrail events, prompts, versions, bot keys; migrations
@@ -96,6 +96,7 @@ chat-bot/
 │   ├── catalogue.ts     ~160  Catalogue store and search (minisearch; no prefix/fuzzy on very short words); loads crawled or bundled files
 │   ├── media.ts          ~65  Media card types (product, photo, video, PDF), built only from seller data
 │   ├── shareMedia.ts    ~175  Resolves share_media ids to cards from the KB JSON and catalogue
+│   ├── quotation.ts     ~200  Voice calls: listed products by price (find_products) and the one-page PDF quotation (share_quotation), served at /s/<slug>/quotation/<token>.pdf
 │   │
 │   ├── tracing.ts       ~580  Langfuse (OTLP): one trace per buyer message, session <seller>:<chatId>, cost score, test button
 │   ├── admin.ts        ~1540  /admin pages: sellers list, seller page (KB, extra files, mapping, catalogue, keys, persona), add seller, crawls, common prompts, FAQ, leads, versions

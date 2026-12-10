@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import type { Lead } from "./tools.js";
+import type { Quotation } from "./quotation.js";
 
 /** Rows written before multi-seller support belong to the original seller. */
 export const LEGACY_SELLER = "jayshree-machinetools";
@@ -303,6 +304,14 @@ CREATE TABLE IF NOT EXISTS chat_turns (
   fallback  INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS chat_turns_chat ON chat_turns(chat_id, turn);
+CREATE TABLE IF NOT EXISTS quotations (
+  token       TEXT PRIMARY KEY,
+  seller      TEXT NOT NULL,
+  chat_id     TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  data        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS quotations_chat ON quotations(chat_id);
 CREATE TABLE IF NOT EXISTS bot_keys (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   seller        TEXT NOT NULL,
@@ -882,6 +891,21 @@ export class ChatDb {
 
   setSetting(key: string, value: string) {
     this.db.prepare("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at").run(key, value, new Date().toISOString());
+  }
+
+  /** A quotation made on a call (src/quotation.ts), kept so its PDF link keeps working. */
+  saveQuotation(q: Quotation) {
+    this.db.prepare("INSERT INTO quotations (token, seller, chat_id, created_at, data) VALUES (?, ?, ?, ?, ?)").run(q.token, q.seller, q.chatId, q.createdAt, JSON.stringify(q));
+  }
+
+  getQuotation(seller: string, token: string): Quotation | null {
+    const r = this.db.prepare("SELECT data FROM quotations WHERE seller = ? AND token = ?").get(seller, token) as { data: string } | undefined;
+    return r ? (JSON.parse(r.data) as Quotation) : null;
+  }
+
+  /** The quotations shared in a chat, newest first. */
+  chatQuotations(chatId: string): Quotation[] {
+    return (this.db.prepare("SELECT data FROM quotations WHERE chat_id = ? ORDER BY created_at DESC").all(chatId) as Array<{ data: string }>).map((r) => JSON.parse(r.data) as Quotation);
   }
 
   /** A consistent copy of the whole database in `file` (SQLite's online backup; chats can go on meanwhile). */

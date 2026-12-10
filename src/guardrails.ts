@@ -167,6 +167,9 @@ const DISCOUNT_RE = [
   /\b(?:can|will|we'?ll|shall|could|happy to)\s+(?:give|offer|provide|extend|arrange)\s+(?:you\s+)?(?:a\s+|some\s+|special\s+|extra\s+)*(?:discount|rebate|concession)\b/i,
   /\b(?:discount|chhoot|chhut)\s+(?:de\s+(?:denge|dege|sakte|dunga|doonga)|mil\s+(?:jayega|jaega|jaayega|sakta))\b/i,
   /\b(?:match|beat)\s+(?:the\s+|their\s+|any\s+|a\s+)?(?:competitor'?s?\s+)?(?:price|rate|quote|offer)\b/i,
+  // A rupee amount off ("₹5,000 ka discount", "Rs 2000 off", "discount of ₹500"): calls may say listed amounts, never as a discount.
+  /(?:₹|\bRs\.?|\bINR|\brupees?)\s*\d[\d,]*(?:\.\d+)?\s*(?:k|thousand|lakhs?|lacs?)?\s*(?:ka|ki|ke)?\s*(?:off|discount|chhoot|chhut|rebate)\b/i,
+  /\b(?:discount|rebate|chhoot|chhut)\s+(?:of\s+)?(?:₹|Rs\.?|INR|rupees?)\s*\d/i,
 ];
 
 const PAYMENT_ASK_RE = /\b(share|send|provide|give|enter|pay|transfer)\b[^.!?\n]{0,30}\b(upi|bank|account number|ifsc|gstin|gst number|pan|aadhaa?r|card|advance|payment)\b/i;
@@ -231,6 +234,11 @@ export class OutputFilter {
 
   constructor(private ctx: OutputContext) {
     this.allowedAmounts = ctx.allowedPrices.flatMap(extractAmounts);
+  }
+
+  /** Allows more amounts from now on (listed prices a voice tool just looked up). */
+  allowPrices(texts: string[]) {
+    this.allowedAmounts = [...this.allowedAmounts, ...texts.flatMap(extractAmounts)];
   }
 
   /** Allows one more phone number from now on (the buyer's own, saved mid-turn on a call). */

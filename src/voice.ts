@@ -87,8 +87,8 @@ export const VOICE_PROMPT_LINE = "Call id: {{session_id}}";
 /** The seller's "Say listed price on calls" switch: "off" stops listed rates on calls (default on). */
 export const voicePriceSetting = (slug: string) => `voice_price:${slug}`;
 
-/** The call's opening: says it is the seller's AI assistant and asks the need first (the mobile comes at the end). */
-export const voiceGreeting = (sellerName: string) => `Namaste! I'm the AI assistant for ${sellerName}. Which product are you looking for?`;
+/** The agent's First message: neutral, since the call takes the mobile first unless the chat already has it. */
+export const voiceGreeting = (sellerName: string) => `Namaste! I'm the AI assistant for ${sellerName}. How can I help you today?`;
 const CALL_ID_RE = /call id:?\s*([A-Za-z0-9_-]{16,64})(?![A-Za-z0-9_-])/i;
 
 /**

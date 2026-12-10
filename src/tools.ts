@@ -4,6 +4,8 @@ import { config } from "./config.js";
 import type { MediaCard, MediaKind } from "./media.js";
 import type { EnquiryDetails, LeadState, Session } from "./session.js";
 import { currentPlan, markAnswered, pendingQuestions, setPlace, type IsqSource } from "./isqTracker.js";
+import type { Catalogue } from "./catalogue.js";
+import { findPricedProducts, type Quotation } from "./quotation.js";
 
 const MAX_OTP_ATTEMPTS = 3;
 const MAX_OTP_SENDS = 3;
@@ -167,11 +169,51 @@ const saveMobileTool: Anthropic.Beta.BetaTool = {
   },
 };
 
-/** The tools on a voice call: save_mobile instead of the OTP login. */
-export const voiceToolDefinitions: Anthropic.Beta.BetaTool[] = [saveMobileTool, ...toolDefinitions.filter((t) => t.name !== "send_otp" && t.name !== "verify_otp")];
+/** Voice calls only: the seller's listed products by name and price, cheapest first, as cards in the chat. */
+const findProductsTool: Anthropic.Beta.BetaTool = {
+  name: "find_products",
+  description:
+    "Voice calls only. Find the seller's products that have a listed price, cheapest first, and show up to 6 of them as product cards in the chat. Use it when the buyer asks for a product's starting price (pass the product or category name; the result names the lowest listed price) or for products within a budget or price range (pass min_price and/or max_price in rupees). The result lists the products with their listed prices: say prices only as indicative listed rates, never a discount or a total.",
+  strict: true,
+  eager_input_streaming: true,
+  input_schema: {
+    type: "object",
+    properties: {
+      query: { type: "string", description: "The product or category name to look in (the buyer's product when known), or \"\" for all products." },
+      min_price: { type: "number", description: "The lowest price in rupees, or 0 for no minimum." },
+      max_price: { type: "number", description: "The highest price in rupees, or 0 for no maximum." },
+    },
+    required: ["query", "min_price", "max_price"],
+    additionalProperties: false,
+  },
+};
+
+/** Voice calls only: a PDF quotation with the listed rate per unit, shown in the chat. */
+const shareQuotationTool: Anthropic.Beta.BetaTool = {
+  name: "share_quotation",
+  description:
+    "Voice calls only. When the buyer asks for a quotation (or a quote, rate list or price in writing), make a one-page PDF quotation and show it in the chat: the product, the specifications they chose, the quantity and the product's listed rate per unit (indicative), with \"Final price, GST and freight confirmed by our team\". It has no total and no discount. Call save_lead first with the details known so far, then this with the product id from the SELLER CATALOGUE (\"ID\"), or \"\" for the chat's product.",
+  strict: true,
+  eager_input_streaming: true,
+  input_schema: {
+    type: "object",
+    properties: {
+      product_id: { type: "string", description: "The product's id from the SELLER CATALOGUE, or \"\" for the product the buyer chose." },
+    },
+    required: ["product_id"],
+    additionalProperties: false,
+  },
+};
+
+/** The tools on a voice call: save_mobile instead of the OTP login, plus the listed-price tools. */
+export const voiceToolDefinitions: Anthropic.Beta.BetaTool[] = [saveMobileTool, findProductsTool, shareQuotationTool, ...toolDefinitions.filter((t) => t.name !== "send_otp" && t.name !== "verify_otp")];
 
 const inputSchemas = {
   save_mobile: z.object({ mobile: z.string().max(40) }).strict(),
+  find_products: z
+    .object({ query: z.string().max(200).default(""), min_price: z.number().min(0).max(1e10).default(0), max_price: z.number().min(0).max(1e10).default(0) })
+    .strict(),
+  share_quotation: z.object({ product_id: z.string().max(120).default("") }).strict(),
   send_otp: z.object({ mobile: z.string().max(40) }).strict(),
   verify_otp: z.object({ otp: z.string().max(20) }).strict(),
   save_lead: z
@@ -233,7 +275,13 @@ export interface ToolResult {
   isError: boolean;
   /** What the chat window should show: reply buttons, media cards or the enquiry summary. */
   ui?: { chips?: string[]; cards?: MediaCard[]; summary?: EnquirySummary };
+  /** Listed prices (and the buyer's own range) the reply may now say on a call (the output guardrail). */
+  allowPrices?: string[];
 }
+
+/** What a call's quotation needs from the chat; the app stores it and returns its PDF card. */
+export type QuoteDraft = Pick<Quotation, "buyerName" | "product" | "specs" | "quantity" | "rate" | "productUrl">;
+export type QuoteMaker = (q: QuoteDraft) => { number: string; card: MediaCard };
 
 /** Resolves share_media requests against the seller's KB and catalogue (see shareMedia.ts). */
 export type MediaSharer = (ids: string[], kinds: MediaKind[], includeRelated: boolean) => { cards: MediaCard[]; content: string; isError: boolean };
@@ -365,11 +413,16 @@ export function mergeDetails(prev: EnquiryDetails | undefined, input: SaveLeadIn
  * The next closing step still missing after the spec questions, as an instruction for the model, or
  * null when all are known: quantity (in the card's selling unit), individual or business, the firm
  * name for a business, the time frame, the delivery city. Any answer counts ("not sure" included).
+ * On a call (Dec 10) only the quantity, the time frame and the delivery city: discovery comes first,
+ * so the buyer is never asked whether they buy as an individual or a business (kept if they say it).
  */
-export function closingStep(d: EnquiryDetails, unit?: string, opts: { askUse?: boolean } = {}): string | null {
-  // On a call the use (application or industry) is asked before the quantity, as the concept note's journey does.
-  if (opts.askUse && !d.application) return "what they will use it for (the application or industry): ask it in words without buttons, and save it as application";
+export function closingStep(d: EnquiryDetails, unit?: string, opts: { voice?: boolean } = {}): string | null {
   if (!d.quantity) return `the quantity: ask how many they need${unit ? ` (in ${unit}s)` : ""}, in words without buttons`;
+  if (opts.voice) {
+    if (!d.timeframe) return `when they need the delivery: ask it with show_options ${TIMEFRAME_OPTIONS.map((o) => `"${o}"`).join(", ")}`;
+    if (!d.city) return "the delivery location (city): ask it in words without buttons";
+    return null;
+  }
   if (!d.buyerType) return `whether they are buying as an individual or for a business: ask it with show_options ${BUYER_TYPE_OPTIONS.map((o) => `"${o}"`).join(" and ")}`;
   if (buyerKind(d.buyerType) === "business" && !d.firm) return "their firm or company name: ask it in words without buttons";
   if (!d.timeframe) return `when they plan to buy: ask it with show_options ${TIMEFRAME_OPTIONS.map((o) => `"${o}"`).join(", ")}`;
@@ -378,13 +431,13 @@ export function closingStep(d: EnquiryDetails, unit?: string, opts: { askUse?: b
 }
 
 /**
- * On a voice call the name and mobile come last (no OTP): the next of them still missing, as an
- * instruction for the model, or null when both are known.
+ * On a voice call the mobile comes first (no OTP), then the name if it isn't known: the next of them
+ * still missing, as an instruction for the model, or null when both are known (or not on a call).
  */
 export function contactStep(lead: LeadState): string | null {
   if (lead.channel !== "voice") return null;
+  if (!lead.mobile) return "their 10-digit mobile number so our team can reach them: ask it in words (no OTP on a call); when they say it, call save_mobile with it, then read it back to confirm";
   if (!lead.name) return "their name: ask it in words";
-  if (!lead.mobile) return "their 10-digit mobile number so our team can call them back: ask it in words (no OTP on a call); when they say it, call save_mobile with it, then read it back to confirm";
   return null;
 }
 
@@ -414,26 +467,39 @@ export function enquirySummary(input: SaveLeadInput, name: string, mobile: strin
  * the product must be known, and every spec question of its plan asked (buttons shown) or answered.
  */
 function notComplete(lead: LeadState, src: IsqSource | null, product: string): string | null {
-  if (!product) return `the product is not known. Ask what they are looking for, then its specification questions, and call save_lead with complete set to true only after ${lead.channel === "voice" ? "the mobile number is saved" : "the delivery city"}.`;
+  const voice = lead.channel === "voice";
+  const tail = "Ask one question per message and call save_lead with complete set to true only after the delivery city.";
+  // On a call the mobile (and the name) come first.
+  if (contactStep(lead)) return `still to ask: ${nextAsk(lead, src)}. ${tail}`;
+  if (!product) return `the product is not known. Ask what they are looking for, then its specification questions, and call save_lead with complete set to true only after the delivery city.`;
   const plan = src ? currentPlan(lead, src) : null;
   const pending = pendingQuestions(lead, plan);
   if (pending.length) {
     const [next, ...rest] = pending;
     const how = next.options.length ? `options: ${next.options.join(" / ")}; ask it with show_options` : "no buttons: ask it in words";
-    return `still to ask: ${next.question} (${how})${rest.length ? ` and then ${rest.map((q) => q.question).join(", ")}` : ""}, then the quantity, individual or business, the time frame and the delivery city. Ask one question per message and call save_lead with complete set to true only after the delivery city.`;
+    return `still to ask: ${next.question} (${how})${rest.length ? ` and then ${rest.map((q) => q.question).join(", ")}` : ""}, then the quantity, ${voice ? "" : "individual or business, "}the time frame and the delivery city. ${tail}`;
   }
-  const step = closingStep(lead.details ?? {}, plan?.unit, { askUse: lead.channel === "voice" }) ?? contactStep(lead);
-  const last = lead.channel === "voice" ? "the mobile number is saved" : "the delivery city";
-  return step ? `still to ask: ${step}. Ask one question per message and call save_lead with complete set to true only after ${last}.` : null;
+  const step = closingStep(lead.details ?? {}, plan?.unit, { voice });
+  return step ? `still to ask: ${step}. ${tail}` : null;
 }
 
 /** What to ask next in a saved enquiry, for the lead-status text (null when everything is known). */
 function nextAsk(lead: LeadState, src: IsqSource | null | undefined): string | null {
+  // On a call: mobile first, then the name, then discovery (Dec 10). A buyer who declined the number
+  // isn't asked again: the step after it is named too, so discovery carries on.
+  const contact = contactStep(lead);
+  const need = nextNeed(lead, src);
+  if (!contact) return need;
+  return need ? `${contact}. If they already declined to give it, don't ask again: ask ${need} instead` : contact;
+}
+
+/** The next discovery or closing step: the product, its spec questions, then the closing steps. */
+function nextNeed(lead: LeadState, src: IsqSource | null | undefined): string | null {
   const d = lead.details ?? {};
-  if (!d.product && !lead.category && !lead.cardId) return "ask what they are looking for (the product), in words";
+  if (!d.product && !lead.category && !lead.cardId) return "what they are looking for (the product), in words";
   const plan = src ? currentPlan(lead, src) : null;
   if (pendingQuestions(lead, plan).length) return "the next specification question in <spec_questions>";
-  return closingStep(d, plan?.unit, { askUse: lead.channel === "voice" }) ?? contactStep(lead);
+  return closingStep(d, plan?.unit, { voice: lead.channel === "voice" });
 }
 
 /**
@@ -485,7 +551,7 @@ export function describeLeadStatus(lead: LeadState, src?: IsqSource | null): str
   const nextLine = next ? ` Next, ask ${next}.` : " Every detail is known: call save_lead with all of them and complete set to true.";
   if (lead.channel === "voice" && lead.stage === "none") {
     const who = lead.name ? ` The buyer's name is ${lead.name}.` : "";
-    return `Voice call: there is no login or OTP on a call. Find out what the buyer needs first; their name and mobile number come at the end.${who}${nextLine} One question per turn; call save_lead with the details as they arrive (complete set to false), and with complete set to true only after the mobile number is saved.`;
+    return `Voice call: there is no login or OTP on a call. Take their mobile number first (save_mobile, read it back), then their name if it isn't known, then find out what they need.${who}${nextLine} One question per turn; call save_lead with the details as they arrive (complete set to false), and with complete set to true only after the delivery city.`;
   }
   switch (lead.stage) {
     case "none":
@@ -553,7 +619,17 @@ export function executeTool(
   session: Session,
   name: string,
   rawInput: unknown,
-  opts: { saveLead: LeadSink; pageUrl?: string; shareMedia?: MediaSharer; isqs?: IsqSource | null; previousLead?: PreviousLead },
+  opts: {
+    saveLead: LeadSink;
+    pageUrl?: string;
+    shareMedia?: MediaSharer;
+    isqs?: IsqSource | null;
+    previousLead?: PreviousLead;
+    /** Voice calls: the catalogue for find_products and share_quotation, whether listed prices may be said, and the quotation store. */
+    catalogue?: Catalogue;
+    sayPrices?: boolean;
+    makeQuote?: QuoteMaker;
+  },
 ): ToolResult {
   if (!(name in inputSchemas)) return { content: `Unknown tool: ${name}`, isError: true };
   const parsed = inputSchemas[name as ToolName].safeParse(rawInput);
@@ -592,6 +668,55 @@ export function executeTool(
       return { content: r.content, isError: r.isError, ui: r.cards.length ? { cards: r.cards } : undefined };
     }
 
+    case "find_products": {
+      const input = parsed.data as z.infer<typeof inputSchemas.find_products>;
+      if (lead.channel !== "voice") return { content: "Not available in this chat: prices are confirmed by our team.", isError: true };
+      if (!opts.catalogue) return { content: "Product search is not available on this call.", isError: true };
+      if (!opts.sayPrices) return { content: "Listed prices are not shared on this seller's calls: don't say or compare any price. Say our team will share the prices, and offer to show the products with share_media.", isError: true };
+      const min = input.min_price;
+      const max = input.max_price;
+      const range = min && max ? ` between ₹${min} and ₹${max}` : min ? ` from ₹${min}` : max ? ` up to ₹${max}` : "";
+      const said = [min, max].filter((v) => v > 0).map((v) => `₹${v}`);
+      const found = findPricedProducts(opts.catalogue, { query: input.query, min, max });
+      if (!found.length) {
+        return {
+          content: `No product${input.query.trim() ? ` matching "${input.query.trim()}"` : ""} has a listed price${range}. Say so in a few words, offer the closest products or ask what matters most to them, and say our team can share prices.`,
+          isError: false,
+          allowPrices: said,
+        };
+      }
+      for (const f of found) session.seenCatalogue.set(f.entry.url, f.entry);
+      const shared = opts.shareMedia?.(found.map((f) => f.entry.slug), ["product"], false);
+      const list = found.map((f, i) => `${i + 1}. ${f.entry.title} (ID ${f.entry.slug}): listed ${f.entry.price_text}`).join("; ");
+      return {
+        content: `Listed products${range}, cheapest first: ${list}. ${shared?.cards.length ? "Their cards are shown in the chat. " : ""}The lowest listed price is ${found[0].entry.price_text} (${found[0].entry.title}): for a starting price, say "starting from" that. Name at most two or three of them aloud, say the prices are indicative listed rates and that our team confirms the final price; never a discount or a total.`,
+        isError: false,
+        ui: shared?.cards.length ? { cards: shared.cards } : undefined,
+        allowPrices: [...found.map((f) => f.entry.price_text ?? ""), ...said],
+      };
+    }
+
+    case "share_quotation": {
+      const { product_id } = parsed.data as z.infer<typeof inputSchemas.share_quotation>;
+      if (lead.channel !== "voice") return { content: "Not available in this chat: our team sends quotations.", isError: true };
+      if (!opts.makeQuote || !opts.catalogue) return { content: "Quotations can't be made on this call: say our team will send one.", isError: true };
+      const d = lead.details ?? {};
+      const byId = product_id.trim() ? opts.catalogue.get("product", product_id.trim()) : null;
+      const entry = byId ?? (d.product ? (opts.catalogue.search(d.product, 5).find((e) => e.kind === "product") ?? null) : null);
+      const product = entry?.title ?? d.product ?? "";
+      if (!product) return { content: "The product isn't known yet: ask which product they want the quotation for, then call share_quotation again.", isError: true };
+      if (entry) session.seenCatalogue.set(entry.url, entry);
+      const rate = opts.sayPrices && entry?.price_text ? entry.price_text : "";
+      const specs = (d.requirements ?? "").split(/;\s*/).map((x) => x.trim()).filter(Boolean);
+      const q = opts.makeQuote({ buyerName: lead.name ?? "", product, specs, quantity: d.quantity ?? "", rate, productUrl: entry?.url ?? "" });
+      return {
+        content: `Quotation ${q.number} is shown in the chat as a PDF: ${product}${d.quantity ? `, ${d.quantity}` : ""}, ${rate ? `listed rate ${rate} per unit (indicative)` : "without a rate (our team shares it)"}. In one sentence, say you've shared the quotation in the chat and that the final price, GST and freight are confirmed by our team; never a total or a discount. ${d.quantity ? "Then carry on with the next question." : "The quantity isn't known yet: ask it next."}`,
+        isError: false,
+        ui: { cards: [q.card] },
+        allowPrices: rate ? [rate] : [],
+      };
+    }
+
     case "save_mobile": {
       const { mobile } = parsed.data as z.infer<typeof inputSchemas.save_mobile>;
       if (lead.channel !== "voice") return { content: "Not available in this chat: the buyer logs in with send_otp and verify_otp.", isError: true };
@@ -616,7 +741,7 @@ export function executeTool(
 
     case "send_otp": {
       const { mobile } = parsed.data as z.infer<typeof inputSchemas.send_otp>;
-      if (lead.channel === "voice") return { content: "There is no OTP on a call: ask for the mobile number at the end and call save_mobile with it.", isError: true };
+      if (lead.channel === "voice") return { content: "There is no OTP on a call: ask for their mobile number and call save_mobile with it.", isError: true };
       if (lead.stage === "captured") return { content: "The enquiry is already with our team; no need to verify again.", isError: true };
       if (lead.stage === "verified") return { content: "This mobile number is already verified. Ask for the buyer's name.", isError: true };
       if (lead.otpSends >= MAX_OTP_SENDS) {

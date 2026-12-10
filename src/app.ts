@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type Anthropic from "@anthropic-ai/sdk";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { runTurn, type TurnResult } from "./claude.js";
@@ -19,10 +19,11 @@ import { validateSystemTemplate } from "./prompts.js";
 import { activeVersionId, applyNewerBuiltIn, applyNewerBuiltInPersonas, COMMON_SCOPE, recordStartupVersions, sellerScope } from "./promptVersions.js";
 import { maskMobile, noTracing, OTP_MASK, type Tracing } from "./tracing.js";
 import { shareMedia } from "./shareMedia.js";
+import { quotationPdf, quoteNumber, type Quotation } from "./quotation.js";
 import type { FaqStore } from "./faq.js";
 import type { IsqSource, Place } from "./isqTracker.js";
 import { planFor } from "./cardQuestions.js";
-import { normalizeMobile, type EnquirySummary } from "./tools.js";
+import { normalizeMobile, type EnquirySummary, type QuoteDraft } from "./tools.js";
 import { aboutPage, categoryPage, contactPage, directoryPage, notFoundPage, productPage, productsPage, searchPage, sellerHomePage } from "./site/pages.js";
 
 export interface AppDeps {
@@ -274,6 +275,14 @@ export function createApp(deps: AppDeps) {
         void (l.update ? db.updateLead(l.seller, l.sessionId, l) || db.insertLead(l) : db.insertLead(l));
       };
       const logGuardrail = (id: string, interventions: TurnResult["interventions"]) => db.logGuardrailEvents(slug, id, interventions);
+      // A call's quotation (share_quotation): stored, and shown as a PDF card that links back here.
+      const makeQuote = (draft: QuoteDraft) => {
+        const token = randomBytes(12).toString("hex");
+        const now = new Date();
+        const q: Quotation = { token, seller: slug, sellerName: seller.config.name, chatId: session.chatId, number: quoteNumber(now, token), createdAt: now.toISOString(), ...draft };
+        db.saveQuotation(q);
+        return { number: q.number, card: { type: "document" as const, title: `Quotation ${q.number} (PDF)`, url: `${req.protocol}://${req.get("host")}/s/${slug}/quotation/${token}.pdf` } };
+      };
       const pageEntry = pageEntryFor(seller, pageUrl);
       const result =
         engineFor(seller) === "jev"
@@ -313,6 +322,7 @@ export function createApp(deps: AppDeps) {
                 isqs: seller.uploaded ? isqSourceFor(seller) : null,
                 faq: faqFor(seller),
                 jev,
+                makeQuote,
               },
               { onText: t.onText ?? (() => {}) },
               { pageUrl, pageEntry, compare: !!t.test && !t.voice, voice: t.voice, listedPrices: db.getSetting(voicePriceSetting(slug)) !== "off" },
@@ -715,6 +725,17 @@ export function createApp(deps: AppDeps) {
     withSeller((seller, req, res) => {
       const p = seller.catalogue.get("product", String(req.params.slug));
       return p ? html(res, productPage(seller, p)) : html(res, notFoundPage("Product not found"), 404);
+    }),
+  );
+  // A quotation shared on a call (src/quotation.ts): only its unguessable link opens it.
+  app.get(
+    "/s/:seller/quotation/:file",
+    withSeller((seller, req, res) => {
+      const m = /^([a-f0-9]{24})\.pdf$/.exec(String(req.params.file));
+      const q = m ? db.getQuotation(seller.config.slug, m[1]) : null;
+      if (!q) return html(res, notFoundPage("Quotation not found"), 404);
+      res.set({ "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex", "Content-Disposition": `inline; filename="quotation-${q.number}.pdf"` });
+      res.type("application/pdf").send(quotationPdf(q));
     }),
   );
   app.get(

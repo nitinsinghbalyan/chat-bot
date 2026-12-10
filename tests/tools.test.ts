@@ -290,7 +290,7 @@ describe("completion guard (the server decides when the enquiry is complete)", (
   });
 });
 
-describe("voice call flow: need first, mobile at the end without an OTP", () => {
+describe("voice call flow: mobile first, then discovery, without an OTP", () => {
   function voiceSetup() {
     const s = setup();
     s.session.lead.channel = "voice";
@@ -298,63 +298,60 @@ describe("voice call flow: need first, mobile at the end without an OTP", () => 
   }
   const empty = { name: "", product: "", specs: [], requirements: "", quantity: "", buyer_type: "", firm: "", timeframe: "", city: "", complete: false };
 
-  it("asks the need first and never asks for the mobile or an OTP before the product", () => {
+  it("asks the mobile first, with no login or OTP", () => {
     const { session } = voiceSetup();
     const status = describeLeadStatus(session.lead);
     expect(status).toContain("no login or OTP");
-    expect(status).toContain("ask what they are looking for");
+    expect(status).toContain("Next, ask their 10-digit mobile number");
+    expect(status).toContain("call save_mobile");
     expect(status).not.toMatch(/reply only with a short request for their 10-digit mobile/);
   });
 
-  it("keeps the enquiry in the call until the name and mobile are in, then saves it unverified", () => {
+  it("goes mobile, name, product, quantity, time frame, city, then the summary; never buyer type, firm or use", () => {
     const { session, leads, run } = voiceSetup();
-    let r = run("save_lead", { ...empty, product: "CNC Press Brake", requirements: "Use: acid plant", quantity: "2 pieces" });
-    expect(r.isError).toBe(false);
+    // The buyer opens with the need: it is kept, and the mobile is still asked first.
+    let r = run("save_lead", { ...empty, product: "CNC Press Brake" });
     expect(r.content).toContain("Noted for this call");
-    // On a call the use is asked before the closing steps.
-    expect(r.content).toContain("what they will use it for");
-    run("save_lead", { ...empty, application: "Acid plant" });
-    expect(leads).toHaveLength(0);
-    expect(session.lead.stage).toBe("none");
-    // The closing steps come first, then the name, then the mobile.
-    r = run("save_lead", { ...empty, buyer_type: "Individual", timeframe: "Within a month", city: "Pune" });
-    expect(r.content).toContain("their name");
-    r = run("save_lead", { ...empty, name: "Ramesh" });
-    expect(r.content).toContain("call save_mobile");
-    expect(leads).toHaveLength(0);
-    // A summary is refused until the mobile is in.
-    r = run("save_lead", { ...empty, name: "Ramesh", complete: true });
-    expect(r.content).toContain("not complete yet");
-    expect(r.content).toContain("mobile number");
-    expect(r.ui).toBeUndefined();
+    expect(r.content).toContain("their 10-digit mobile number");
     // No OTP on a call.
     expect(run("send_otp", { mobile: "9876543210" }).isError).toBe(true);
     expect(run("save_mobile", { mobile: "12345" }).isError).toBe(true);
     r = run("save_mobile", { mobile: "98765 43210" });
     expect(r.isError).toBe(false);
     expect(r.content).toContain("98765 43210");
+    expect(r.content).toContain("ask their name");
+    expect(leads).toHaveLength(0);
+    // The name saves the lead (unverified), then the closing steps follow: no buyer type, firm or use.
+    r = run("save_lead", { ...empty, name: "Ramesh" });
     expect(session.lead.stage).toBe("captured");
     expect(leads).toHaveLength(1);
-    expect(leads[0]).toMatchObject({ mobile: "9876543210", name: "Ramesh", product: "CNC Press Brake", requirements: "Use: acid plant", quantity: "2 pieces", city: "Pune", mobileVerified: false, update: true });
-    // Now the summary shows, with the masked mobile.
-    r = run("save_lead", { ...empty, name: "Ramesh", complete: true });
+    expect(r.content).toContain("the quantity");
+    r = run("save_lead", { ...empty, name: "Ramesh", quantity: "2 pieces" });
+    expect(r.content).toContain("when they need the delivery");
+    expect(r.content).not.toMatch(/individual or for a business|what they will use it for/);
+    // A summary is refused until the delivery city is in.
+    r = run("save_lead", { ...empty, name: "Ramesh", timeframe: "Within a month", complete: true });
+    expect(r.ui).toBeUndefined();
+    expect(r.content).toContain("not complete yet");
+    expect(r.content).toContain("the delivery location (city)");
+    r = run("save_lead", { ...empty, name: "Ramesh", city: "Pune", complete: true });
     // On a call it is also read back in one sentence.
     expect(r.content).toContain("read back the product");
+    expect(r.ui?.summary?.rows.map((x) => x.label)).toEqual(["Product", "Quantity", "Time frame", "Delivery city", "Name", "Mobile"]);
     expect(r.ui?.summary?.rows).toContainEqual({ label: "Mobile", value: "xxxxxx3210" });
-    expect(leads.at(-1)).toMatchObject({ mobileVerified: false, requirements: "Use: acid plant" });
+    expect(leads.at(-1)).toMatchObject({ mobile: "9876543210", name: "Ramesh", product: "CNC Press Brake", quantity: "2 pieces", city: "Pune", mobileVerified: false });
     // A corrected number is saved again.
     run("save_mobile", { mobile: "9876500000" });
     expect(leads.at(-1)).toMatchObject({ mobile: "9876500000", mobileVerified: false });
   });
 
-  it("takes a mobile said early and asks the name later", () => {
-    const { session, leads, run } = voiceSetup();
+  it("keeps a buyer type or firm the buyer volunteers", () => {
+    const { leads, run } = voiceSetup();
     run("save_mobile", { mobile: "9876543210" });
-    expect(session.lead.stage).toBe("none");
-    expect(leads).toHaveLength(0);
-    run("save_lead", { ...empty, name: "Sita", product: "CNC Press Brake", quantity: "1", buyer_type: "Individual", timeframe: "Immediately", city: "Surat" });
-    expect(session.lead.stage).toBe("captured");
+    run("save_lead", { ...empty, name: "Sita", product: "CNC Press Brake", quantity: "1", buyer_type: "for my factory", firm: "Sita Works", timeframe: "Immediately", city: "Surat" });
     expect(leads[0]).toMatchObject({ name: "Sita", mobile: "9876543210", mobileVerified: false });
+    const r = run("save_lead", { ...empty, name: "Sita", complete: true });
+    expect(r.ui?.summary?.rows).toEqual(expect.arrayContaining([{ label: "Buying as", value: "Business" }, { label: "Firm", value: "Sita Works" }]));
   });
 
   it("is chat-only for save_mobile", () => {

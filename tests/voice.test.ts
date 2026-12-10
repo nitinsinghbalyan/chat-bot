@@ -169,13 +169,13 @@ describe("the voice channel", () => {
     expect(r.lines.at(-1)).toBe("data: [DONE]");
     expect(r.chunks[0]).toMatchObject({ object: "chat.completion.chunk", model: "seller-bot", choices: [{ index: 0, delta: { role: "assistant" } }] });
     expect(r.chunks.at(-1).choices[0].finish_reason).toBe("stop");
-    expect(r.reply).toBe("Namaste! I'm the AI assistant for Alpha Presses. Which product are you looking for?");
+    expect(r.reply).toBe("Namaste! I'm the AI assistant for Alpha Presses. How can I help you today?");
     expect(requests).toHaveLength(0);
   });
 
   it("runs a whole call through the same bot: need first, buttons read out and shown in the chat, the mobile at the end without an OTP", async () => {
     const call = new FakeElevenLabs(completions(), live.key, "sess-voice-000000003");
-    call.messages.push({ role: "assistant", content: "Namaste! I'm the AI assistant for Alpha Presses. Which product are you looking for?" });
+    call.messages.push({ role: "assistant", content: "Namaste! I'm the AI assistant for Alpha Presses. How can I help you today?" });
 
     // The need comes first: no mobile or OTP asked, and the call's tools have save_mobile instead of the OTP login.
     script.push(
@@ -234,6 +234,44 @@ describe("the voice channel", () => {
     const body = await chat.json();
     expect(body.reply).not.toContain("4,50,000");
     expect(requests.at(-1).messages.at(-1).content.at(-1).text).not.toContain("4,50,000");
+  });
+
+  it("shares a quotation as a PDF in the chat on a call", async () => {
+    const call = new FakeElevenLabs(completions(), live.key, "sess-voice-000000009");
+    script.push(
+      tool("save_lead", { name: "", product: "CNC Press Brake", specs: [{ label: "Bending Length", value: "3 m" }], requirements: "", quantity: "2 pieces", buyer_type: "", firm: "", timeframe: "", city: "", complete: false }),
+      tool("share_quotation", { product_id: "" }),
+      text("I've shared the quotation in the chat: ₹ 4,50,000 per piece, indicative. Final price, GST and freight are confirmed by our team."),
+    );
+    const r = await call.turn("please send me a quotation for two cnc press brakes, 3 metre");
+    expect(requests.at(-1).tools.map((t: { name: string }) => t.name)).toEqual(expect.arrayContaining(["find_products", "share_quotation"]));
+    expect(r.reply).toContain("₹ 4,50,000");
+    const ui = (await (await fetch(`${base}/api/voice/${ALPHA}/ui?sessionId=sess-voice-000000009`)).json()).ui;
+    const card = ui.cards.find((c: { type: string }) => c.type === "document");
+    expect(card.title).toMatch(/^Quotation Q-\d{8}-[0-9A-F]{4} \(PDF\)$/);
+    const url = new URL(card.url);
+    expect(url.pathname).toMatch(new RegExp(`^/s/${ALPHA}/quotation/[a-f0-9]{24}\\.pdf$`));
+    const pdf = await fetch(`${base}${url.pathname}`);
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers.get("content-type")).toContain("application/pdf");
+    expect(pdf.headers.get("cache-control")).toBe("private, no-store");
+    const body = Buffer.from(await pdf.arrayBuffer()).toString("latin1");
+    expect(body.startsWith("%PDF-1.4")).toBe(true);
+    expect(body).toContain("Rs. 4,50,000/Piece \\(indicative\\)");
+    expect(body).toContain("Bending Length: 3 m");
+    expect(body).toContain("2 pieces");
+    // Another seller's path or a made-up token finds nothing.
+    expect((await fetch(`${base}${url.pathname.replace(ALPHA, "beta-pumps")}`)).status).toBe(404);
+    expect((await fetch(`${base}/s/${ALPHA}/quotation/${"0".repeat(24)}.pdf`)).status).toBe(404);
+
+    // Once the lead is saved, Lead Manager links the quotation on the lead.
+    script.push(tool("save_mobile", { mobile: "9876512345" }), tool("save_lead", { name: "Quote Buyer", product: "", specs: [], requirements: "", quantity: "", buyer_type: "", firm: "", timeframe: "", city: "", complete: false }), text("Thank you."));
+    await call.turn("9876512345, I am Quote Buyer");
+    const lead = db.listLeads(20, ALPHA).find((l) => l.name === "Quote Buyer")!;
+    const auth = { Authorization: `Basic ${Buffer.from(`admin:${PASSWORD}`).toString("base64")}` };
+    const page = await (await fetch(`${base}/s/${ALPHA}/lead-manager/leads/${lead.id}`, { headers: auth })).text();
+    expect(page).toContain("Quotation sent");
+    expect(page).toContain(`href="${url.pathname}"`);
   });
 
   it("says no price on a call when the seller turned listed prices off", async () => {
