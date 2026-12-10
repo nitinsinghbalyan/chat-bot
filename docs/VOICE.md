@@ -7,9 +7,9 @@ Code: `src/voice.ts` (endpoints), `public/voice.js` (the call button and panel).
 ## How a call works
 
 1. The page asks this server for a call (`POST /api/voice/<slug>/session`). The server gets a **signed URL** from ElevenLabs with `ELEVENLABS_API_KEY`, so the agent can stay private, and makes a fresh session id.
-2. The page starts the call with the ElevenLabs browser SDK (`Conversation.startSession({ signedUrl, dynamicVariables: { session_id }, customLlmExtraBody: { sessionId } })`). The SDK's browser build is served from this server at `/vendor/elevenlabs-client.js`.
+2. The page starts the call with the ElevenLabs browser SDK (`Conversation.startSession({ signedUrl, dynamicVariables: { session_id } })`). The SDK's browser build is served from this server at `/vendor/elevenlabs-client.js`.
 3. On each turn, ElevenLabs calls the agent's **Custom LLM**: `POST <this server>/api/v1/bots/<slug>/voice/v1/chat/completions`, OpenAI format, streamed.
-   - It sends the whole conversation, starting with the agent's system prompt. That prompt carries the line `Call id: {{session_id}}`, which ElevenLabs fills with the page's session id, so the server knows which call each turn belongs to. (`elevenlabs_extra_body.sessionId` works too, if the agent has that option on.)
+   - It sends the whole conversation, starting with the agent's system prompt. That prompt carries the line `Call id: {{session_id}}`, which ElevenLabs fills with the page's session id, so the server knows which call each turn belongs to. (The server also reads `elevenlabs_extra_body.sessionId`, but the page doesn't send it: ElevenLabs closes the call at once when the agent doesn't allow that override.) If a call ends without the buyer ending it, the page shows why and reports it to the server log as `[voice] call ended for <slug>: …`.
    - The buyer's newest words become one bot turn in that session.
    - The reply streams back as SSE `data: {...}` chunks, ending with `data: [DONE]`.
    - If the first words take more than 0.9 s, a short filler ("Okay... ") is spoken first.

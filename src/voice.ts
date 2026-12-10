@@ -200,6 +200,7 @@ export function mountVoice(app: Express, d: VoiceDeps) {
   const enabled = (seller: SellerContext) => !!apiKey() && !!agentOf(seller.config.slug);
   const queues = new Map<string, Promise<unknown>>();
   const perIp = new RateLimiter(10, 60_000);
+  const endedPerIp = new RateLimiter(10, 60_000);
 
   // The SDK's browser build, served from here (no third-party script host on the seller's pages).
   const sdkFile = (() => {
@@ -356,6 +357,17 @@ export function mountVoice(app: Express, d: VoiceDeps) {
       console.error("[voice] signed URL failed", err);
       res.status(502).json({ error: "The call could not be started. Please try again." });
     }
+  });
+
+  // Why a call ended when the buyer didn't end it (an agent setting, an ElevenLabs error): logged only.
+  app.post("/api/voice/:seller/ended", express.json({ limit: "4kb" }), (req, res) => {
+    const seller = sellerFor(req, res);
+    if (!seller) return;
+    if (!endedPerIp.allow(req.ip ?? "unknown")) return void res.status(429).end();
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const str = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "").replace(/[\r\n]+/g, " ").slice(0, 300);
+    console.warn(`[voice] call ended for ${seller.config.slug}: reason=${str(b.reason)} code=${str(b.closeCode)} ${str(b.closeReason)} ${str(b.message)} ${str(b.context)}`.trim());
+    res.status(204).end();
   });
 
   app.get("/api/voice/:seller/ui", (req, res) => {
