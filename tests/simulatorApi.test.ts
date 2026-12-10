@@ -143,7 +143,7 @@ describe("simulator API", () => {
 
     const leads = await (await fetch(`${base}/admin/leads`, { headers: auth })).text();
     expect(leads).not.toContain("Ramesh");
-    expect(leads).toContain("Show test chats (1)");
+    expect(leads).toContain(`Include test chats <span class="lbl">(1)</span>`);
     const withTest = await (await fetch(`${base}/admin/leads?test=1`, { headers: auth })).text();
     expect(withTest).toMatch(/Ramesh <span class="badge info">Test<\/span>/);
     const csv = await (await fetch(`${base}/admin/leads.csv?test=1`, { headers: auth })).text();
