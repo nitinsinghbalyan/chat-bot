@@ -23,6 +23,8 @@ interface Check {
   match?: string;
   /** … or must not match. */
   not?: string;
+  /** With match: at most this many replies may match (e.g. one goodbye). */
+  max?: number;
 }
 interface VoiceScenario {
   id: string;
@@ -139,6 +141,7 @@ for (const s of scenarios) {
     const re = new RegExp(c.match ?? c.not ?? "", "i");
     const pool = c.in === "first" ? replies.slice(0, 1) : replies;
     const hit = c.in === "all" ? pool.every((r) => re.test(r)) : pool.some((r) => re.test(r));
+    if (c.match && c.max !== undefined) return { label: c.label, pass: pool.filter((r) => re.test(r)).length <= c.max };
     return { label: c.label, pass: c.match ? hit : !pool.some((r) => re.test(r)) };
   });
   if (s.expect?.summary !== undefined) checks.push({ label: `summary ${s.expect.summary ? "shown" : "not shown"}`, pass: summary === s.expect.summary });
