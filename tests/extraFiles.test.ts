@@ -148,9 +148,8 @@ describe("admin: extra files and the common FAQ", () => {
     expect((await post(`/admin/sellers/${ALPHA}/files/business-card`, cardMd, "text/plain")).status).toBe(200);
     expect(fs.existsSync(path.join(dataDir, "sellers", ALPHA, "files", "mcat_specifications.json"))).toBe(true);
 
-    const list = await (await fetch(`${base}/admin`, { headers: auth })).text();
-    expect(list).toContain("2 extra files");
     const page = await (await fetch(`${base}/admin/sellers/${ALPHA}`, { headers: auth })).text();
+    expect(page).toContain("2 extra files");
     expect(page).toContain("Extra files");
     expect(page).toContain('id="file-mcat"');
     expect(page).toContain('data-replace="dz-mcat"');

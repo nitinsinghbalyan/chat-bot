@@ -267,8 +267,18 @@ describe("admin", () => {
       requirements: "Capacity: 100 ton; Bed: 3 m", quantity: "2", city: "Vadodara", timeframe: "Within a month", mobileVerified: false,
       channel: "voice", callback: "Tomorrow 11 AM", buyerAsked: ["discount", "freight"], language: "hinglish", relatedProduct: "Shearing machine", notes: ["Do you export?"],
     });
-    const root = `/admin/sellers/${ALPHA}/lead-manager`;
-    const home = await (await get(root)).text();
+    const root = `/s/${ALPHA}/lead-manager`;
+    // Behind the admin password, on the seller's own address; an admin response sets the switch flag.
+    expect((await fetch(`${base}${root}`, { redirect: "manual" })).status).toBe(401);
+    const homeRes = await get(root);
+    expect(homeRes.status).toBe(200);
+    expect(homeRes.headers.get("set-cookie") ?? "").toContain("sa_admin=1");
+    expect(homeRes.headers.get("cache-control")).toBe("no-store");
+    const home = await homeRes.text();
+    expect(home).toContain('class="lm-rail"');
+    expect(home).toContain('aria-label="Conversations"');
+    expect(home).toContain(`href="/s/${ALPHA}/">`);
+    expect(home).toContain(`href="${root}/preview/live"`);
     expect(home).toContain("Actionable leads");
     expect(home).toContain(`href="${root}/leads/${id}"`);
     expect(home).toContain("Discount asked · your call");
@@ -281,7 +291,10 @@ describe("admin", () => {
     expect(lead).toContain("Do you export?");
     expect(lead).toContain("Listed rate only, said as indicative");
     expect((await get(`${root}/leads/999999`)).status).toBe(404);
-    expect((await get(`/admin/sellers/${BETA}/lead-manager/leads/${id}`)).status).toBe(404);
+    expect((await get(`/s/${BETA}/lead-manager/leads/${id}`)).status).toBe(404);
+    // The older admin address redirects here.
+    expect((await get(`/admin/sellers/${ALPHA}/lead-manager/leads/${id}`)).headers.get("location")).toBe(`${root}/leads/${id}`);
+    expect((await get(`/admin/sellers/${ALPHA}/lead-manager?view=calls`)).headers.get("location")).toBe(`${root}?view=calls`);
     const settings = await (await get(`${root}/settings`)).text();
     expect(settings).toContain('aria-checked="true"');
     expect(settings).toContain("Coming soon");
@@ -292,22 +305,31 @@ describe("admin", () => {
     expect(await (await get(`${root}/settings`)).text()).toContain('aria-checked="false"');
     expect(await (await get(`${root}/leads/${id}`)).text()).toContain("Not said: your team shares every price");
     db.setSetting(`voice_price:${ALPHA}`, "");
-    for (const screen of ["live", "buylead", "chat"]) expect(await (await get(`${root}/preview/${screen}`)).text()).toContain("Sample data");
+    for (const screen of ["live", "buylead", "chat"]) expect(await (await get(`${root}/preview/${screen}`)).text()).toContain("sample data");
     expect((await get(`${root}/preview/other`)).status).toBe(302);
+    // The seller website carries the switch, hidden until the page script sees the flag.
+    const site = await (await fetch(`${base}/s/${ALPHA}/`)).text();
+    expect(site).toContain(`<nav class="admin-switch" data-admin-switch hidden aria-label="Admin view">`);
+    expect(site).toContain(`href="${root}">Lead Manager</a>`);
     expect(await (await get(`/admin/sellers/${ALPHA}`)).text()).toContain(`href="${root}">Lead Manager (preview)</a>`);
   });
 
   it("lists sellers as rows that link to each seller's page", async () => {
     const body = await (await fetch(`${base}/admin`, { headers: auth(PASSWORD) })).text();
-    const rows = body.split('<div class="srow"').slice(1);
+    const rows = body.split('<tr class="srow"').slice(1);
     expect(rows.length).toBe(2);
-    const alpha = rows.find((r) => r.includes(`id="seller-${ALPHA}"`)) ?? "";
+    // The same sellers again as phone cards.
+    expect(body.split('<li class="scard"').length - 1).toBe(2);
+    const alpha = (rows.find((r) => r.includes(`id="seller-${ALPHA}"`)) ?? "").split("</tr>")[0];
     expect(alpha).toContain("Alpha Presses");
     expect(alpha).toContain(`href="/admin/sellers/${ALPHA}"`);
     expect(alpha).toContain(`href="/admin/leads?seller=${ALPHA}"`);
     expect(alpha).toContain(`href="/s/${ALPHA}/"`);
-    expect(alpha).toContain("Manage");
+    expect(alpha).toContain(`href="/admin/sellers/${ALPHA}/prompts">Prompts</a>`);
     expect(alpha).toContain(`href="/admin/sellers/${ALPHA}#keys"`);
+    expect(alpha).toMatch(/\d+ products?</);
+    expect(body).toContain('data-filter="stale"');
+    expect(body).toContain('id="seller-sort"');
     // The controls live on the seller page, not in the list.
     expect(body).not.toContain("data-upload=");
     expect(body).toContain('id="seller-filter"');
@@ -415,7 +437,7 @@ describe("knowledge base upload", () => {
     const res = await upload(ALPHA, kbJson);
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ ok: true, summary: { products: 2, categories: 1, videos: 3 } });
-    const adminPage = await (await fetch(`${base}/admin`, { headers: auth(PASSWORD) })).text();
+    const adminPage = await (await fetch(`${base}/admin/sellers/${ALPHA}`, { headers: auth(PASSWORD) })).text();
     expect(adminPage).toContain("JSON knowledge base");
     const sellerPage = await (await fetch(`${base}/admin/sellers/${ALPHA}`, { headers: auth(PASSWORD) })).text();
     expect(sellerPage).toContain(`href="/admin/sellers/${ALPHA}/kb.json"`);
@@ -491,7 +513,7 @@ describe("adding a seller from a KB JSON", () => {
     expect(requests[0].system[0].text).toContain("Product id: cnc-press-brake-a1b2c3d");
     const admin = await (await fetch(`${base}/admin`, { headers: auth(PASSWORD) })).text();
     expect(admin).toContain('id="seller-gamma-machines"');
-    expect(admin).toContain("added in admin");
+    expect(await (await fetch(`${base}/admin/sellers/gamma-machines`, { headers: auth(PASSWORD) })).text()).toContain("added in admin");
     expect(admin).not.toContain("Delete seller");
     const page = await (await fetch(`${base}/admin/sellers/gamma-machines`, { headers: auth(PASSWORD) })).text();
     expect(page).toContain("Delete seller");
