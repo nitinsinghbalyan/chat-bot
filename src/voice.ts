@@ -85,6 +85,8 @@ const VOICE_SESSION_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const CHAT_SESSION_RE = /^[A-Za-z0-9_-]{8,64}$/;
 /** How long a call id keeps pointing at its chat (calls last minutes). */
 const CALL_TTL_MS = 3 * 60 * 60 * 1000;
+/** Settings key prefix of a call's chat ("voice_call:<slug>:<call id>"). */
+const CALL_SETTING = "voice_call:";
 /** The line the agent's system prompt carries; ElevenLabs fills `{{session_id}}` from the page's dynamic variable. */
 export const VOICE_PROMPT_LINE = "Call id: {{session_id}}";
 /** The seller's "Say listed price on calls" switch: "off" stops listed rates on calls (default on). */
@@ -204,6 +206,17 @@ export function soundsHindi(text: string): boolean {
   return (text.match(HINDI_WORDS) ?? []).length >= 2;
 }
 
+/**
+ * What to say when the call asks for a reply without new words from the buyer (they went quiet):
+ * the open question of the last reply again, after a short "still here".
+ */
+export function nudge(lastReply: string, hinglish: boolean): string {
+  const sentences = lastReply.match(/[^.?!]+[?]/g) ?? [];
+  const q = sentences.at(-1)?.trim() ?? "";
+  if (hinglish) return q ? `Ji, boliye. ${q}` : "Ji, boliye.";
+  return q ? `I'm still here. ${q}` : "I'm still here. Please go ahead.";
+}
+
 /** One SSE stream in the OpenAI chat.completion.chunk format. */
 function sseWriter(res: Response, model: string) {
   const id = `chatcmpl-${randomBytes(9).toString("hex")}`;
@@ -236,13 +249,23 @@ export function mountVoice(app: Express, d: VoiceDeps) {
   const enabled = (seller: SellerContext) => !!apiKey() && !!agentOf(seller.config.slug);
   const queues = new Map<string, Promise<unknown>>();
   // Calls started from a chat: "<slug>:<call id>" → the chat's session id. The call id is issued here,
-  // so a page can only join the chat it already holds. In memory: after a restart a call carries on in a session of its own.
+  // so a page can only join the chat it already holds. Kept in memory and in the db, so a call that
+  // outlives a server restart (a deploy) carries on in its chat instead of starting over.
   const calls = new Map<string, { chat: string; at: number }>();
-  const sessionOf = (slug: string, callId: string) => {
-    const c = calls.get(`${slug}:${callId}`);
-    if (c && Date.now() - c.at < CALL_TTL_MS) return c.chat;
-    return `voice-${callId}`;
+  const callOf = (slug: string, callId: string): { chat: string; at: number } | null => {
+    const k = `${slug}:${callId}`;
+    let c = calls.get(k) ?? null;
+    if (!c) {
+      try {
+        const v = JSON.parse(d.db.getSetting(`${CALL_SETTING}${k}`) ?? "null") as { chat?: unknown; at?: unknown } | null;
+        if (v && typeof v.chat === "string" && typeof v.at === "number") calls.set(k, (c = { chat: v.chat, at: v.at }));
+      } catch {
+        c = null;
+      }
+    }
+    return c && Date.now() - c.at < CALL_TTL_MS ? c : null;
   };
+  const sessionOf = (slug: string, callId: string) => callOf(slug, callId)?.chat ?? `voice-${callId}`;
   const perIp = new RateLimiter(10, 60_000);
   const endedPerIp = new RateLimiter(10, 60_000);
 
@@ -309,9 +332,15 @@ export function mountVoice(app: Express, d: VoiceDeps) {
         else res.json({ id: `chatcmpl-${randomBytes(9).toString("hex")}`, object: "chat.completion", created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, message: { role: "assistant", content: spoken }, finish_reason: "stop" }] });
       };
 
-      // The call's opening, when the agent has no first message of its own.
+      // No new words from the buyer. At the very start that is the call's opening (the agent has no
+      // first message of its own). Mid-call it is ElevenLabs asking after a silence, a timeout or an
+      // interruption: never greet again (that sounded like the call starting over); ask the open question again.
       if (!raw) {
-        say(voiceGreeting(seller.config.name));
+        const msgs = Array.isArray(body.messages) ? (body.messages as Array<{ role?: string; content?: unknown }>) : [];
+        const lastAgent = [...msgs].reverse().find((m) => m?.role === "assistant");
+        const lastAgentText = typeof lastAgent?.content === "string" ? lastAgent.content : "";
+        if (!lastAgent && !voice.lastReply && userCount === 0) say(voiceGreeting(seller.config.name));
+        else say(nudge(voice.lastReply || lastAgentText, hinglish));
         return finish();
       }
       // ElevenLabs asked again for words already answered (a retry): say the same reply, run nothing.
@@ -410,7 +439,10 @@ export function mountVoice(app: Express, d: VoiceDeps) {
       if (typeof chat === "string" && CHAT_SESSION_RE.test(chat) && !chat.startsWith("voice-")) {
         const now = Date.now();
         for (const [k, c] of calls) if (now - c.at > CALL_TTL_MS) calls.delete(k);
-        calls.set(`${seller.config.slug}:${callId}`, { chat, at: now });
+        const k = `${seller.config.slug}:${callId}`;
+        calls.set(k, { chat, at: now });
+        d.db.setSetting(`${CALL_SETTING}${k}`, JSON.stringify({ chat, at: now }));
+        d.db.pruneSettings(CALL_SETTING, new Date(now - CALL_TTL_MS).toISOString());
       }
       res.setHeader("Cache-Control", "no-store");
       res.json({ signedUrl: j.signed_url, sessionId: callId });
@@ -448,7 +480,7 @@ export function mountVoice(app: Express, d: VoiceDeps) {
     const stored = d.db.loadSession(`${seller.config.slug}:${sessionOf(seller.config.slug, sid)}`);
     const v = (stored?.lead as { voice?: VoiceState } | undefined)?.voice;
     // Only this call's turns (a chat's earlier call left its own).
-    const ui = v && (v.callId === sid || (!v.callId && !calls.has(`${seller.config.slug}:${sid}`))) ? (v.ui ?? null) : null;
+    const ui = v && (v.callId === sid || (!v.callId && !callOf(seller.config.slug, sid))) ? (v.ui ?? null) : null;
     res.setHeader("Cache-Control", "no-store");
     res.json({ ui });
   });

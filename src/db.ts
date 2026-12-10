@@ -893,6 +893,11 @@ export class ChatDb {
     this.db.prepare("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at").run(key, value, new Date().toISOString());
   }
 
+  /** Removes settings whose key starts with `prefix` and that were last set before `before` (an ISO time). */
+  pruneSettings(prefix: string, before: string) {
+    this.db.prepare("DELETE FROM settings WHERE substr(key, 1, ?) = ? AND updated_at < ?").run(prefix.length, prefix, before);
+  }
+
   /** A quotation made on a call (src/quotation.ts), kept so its PDF link keeps working. */
   saveQuotation(q: Quotation) {
     this.db.prepare("INSERT INTO quotations (token, seller, chat_id, created_at, data) VALUES (?, ?, ?, ?, ?)").run(q.token, q.seller, q.chatId, q.createdAt, JSON.stringify(q));

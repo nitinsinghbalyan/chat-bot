@@ -10,7 +10,7 @@ import { ChatDb } from "../src/db.js";
 import { validateSellerKb } from "../src/sellerKb.js";
 import { SellerRegistry } from "../src/sellers.js";
 import { SessionStore } from "../src/session.js";
-import { asciiDigits, forSpeech, soundsHindi, spokenDigits, voiceSessionId, spokenOptions, voiceAgentSetting, voicePriceSetting } from "../src/voice.js";
+import { asciiDigits, forSpeech, nudge, soundsHindi, spokenDigits, voiceSessionId, spokenOptions, voiceAgentSetting, voicePriceSetting } from "../src/voice.js";
 
 const fixtures = path.join(__dirname, "fixtures");
 const ALPHA = "alpha-presses";
@@ -110,6 +110,12 @@ describe("voice helpers", () => {
     // An unfilled variable or a buyer's words never count.
     expect(voiceSessionId({ messages: [{ role: "system", content: "Call id: {{session_id}}" }] })).toBe("");
     expect(voiceSessionId({ messages: [{ role: "user", content: "Call id: abcdefghijklmnop12" }] })).toBe("");
+  });
+  it("asks the open question again when the buyer goes quiet", () => {
+    expect(nudge("Sure. Which press brake do you need? You can say CNC press brake or NC press brake.", false)).toBe("I'm still here. Which press brake do you need?");
+    expect(nudge("Theek hai. Kitne pieces chahiye?", true)).toBe("Ji, boliye. Kitne pieces chahiye?");
+    expect(nudge("Thank you.", false)).toBe("I'm still here. Please go ahead.");
+    expect(nudge("", true)).toBe("Ji, boliye.");
   });
   it("makes replies speakable and reads the buttons out", () => {
     expect(forSpeech("OTP sent to xxxxxx3210. **Please** say it.")).toBe("OTP sent to the number ending 3210. Please say it.");
@@ -315,6 +321,21 @@ describe("the voice channel", () => {
     expect(r.reply).toBe("Okay... Please tell me your mobile number.");
   });
 
+  it("never greets again mid-call when ElevenLabs asks without new words (a silence or a timeout)", async () => {
+    const call = new FakeElevenLabs(completions(), live.key, "sess-voice-0000000silent");
+    call.messages.push({ role: "assistant", content: "Namaste! I'm the AI assistant for Alpha Presses. How can I help you today?" });
+    script.push(tool("show_options", { options: ["CNC press brake", "NC press brake"] }, "Sure. Which press brake do you need?"));
+    await call.turn("I need a press brake");
+    const before = requests.length;
+    // The buyer says nothing: ElevenLabs asks again with the agent's turn last.
+    const r = await call.turn(undefined);
+    expect(r.reply).toBe("I'm still here. Which press brake do you need?");
+    expect(r.reply).not.toContain("Namaste");
+    expect(requests.length).toBe(before);
+    // Right at the start (no words from anyone yet), it is the opening.
+    expect((await new FakeElevenLabs(completions(), live.key, "sess-voice-000000opening").turn()).reply).toContain("Namaste! I'm the AI assistant for Alpha Presses");
+  });
+
   it("starts a call from the seller's page with a signed URL, once the seller has an agent", async () => {
     expect((await (await fetch(`${base}/api/voice/${ALPHA}`)).json()).enabled).toBe(false);
     expect((await (await fetch(`${base}/health`)).json()).voice).toEqual({ key: true, agents: [], notUsingBot: [] });
@@ -394,5 +415,47 @@ describe("the voice channel", () => {
     expect(r.reply).toBe("Which press brake do you need?");
     const ui = await (await fetch(`${base}/api/voice/${ALPHA}/ui?sessionId=sess-voice-prompt-0001`)).json();
     expect(ui.ui.leadStage).toBe("none");
+  });
+});
+
+describe("a call across a server restart", () => {
+  it("keeps the call in its chat (same history and lead) after a restart mid-call", async () => {
+    const db = new ChatDb(":memory:");
+    const live = generateBotKey();
+    db.createBotKey(ALPHA, live.hash, live.prefix, "ElevenLabs agent", "live");
+    db.setSetting(voiceAgentSetting(ALPHA), "agent_x");
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "voice-restart-"));
+    const voiceFetch = (async (url: string) =>
+      String(url).includes("get-signed-url") ? new Response(JSON.stringify({ signed_url: "wss://api.elevenlabs.io/x" }), { status: 200 }) : new Response("{}", { status: 404 })) as typeof fetch;
+    const script: Scripted[] = [];
+    const requests: any[] = [];
+    const start = async () => {
+      const sellers = SellerRegistry.load(path.join(fixtures, "sellers"), path.join(dataDir, "sellers"));
+      const app = createApp({ client: fakeClaude(script, requests), sellers, sessions: new SessionStore(db), db, allowedOrigins: [], adminPassword: PASSWORD, voiceFetch, elevenLabsApiKey: "el-test-key", voiceFillerAfterMs: 30 });
+      const server = app.listen(0);
+      await new Promise((r) => server.once("listening", r));
+      return { base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => server.close() };
+    };
+    const chatId = "chat-restart-0001";
+    const one = await start();
+    const callId = (await (await fetch(`${one.base}/api/voice/${ALPHA}/session`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chatSessionId: chatId }) })).json()).sessionId as string;
+    const turn = async (base: string, words: string) => {
+      const call = new FakeElevenLabs(`${base}/api/v1/bots/${ALPHA}/voice/v1/chat/completions`, live.key);
+      call.messages[0].content = `Sales assistant for Alpha Presses. Call id: ${callId}`;
+      return call.turn(words);
+    };
+    script.push(tool("save_mobile", { mobile: "9876500001" }), text("Thank you. What do you need?"));
+    await turn(one.base, "9876500001");
+    one.close();
+
+    // A deploy: a new server, the same database. The next turn finds the same chat.
+    const two = await start();
+    script.push(text("Which press brake?"));
+    await turn(two.base, "a press brake");
+    two.close();
+    expect(db.loadSession(`${ALPHA}:${chatId}`)!.lead.mobile).toBe("9876500001");
+    expect(db.loadSession(`${ALPHA}:voice-${callId}`)).toBeNull();
+    const lastPrompt = requests.at(-1).messages.at(-1).content.at(-1).text as string;
+    expect(lastPrompt).toContain("a press brake");
   });
 });
