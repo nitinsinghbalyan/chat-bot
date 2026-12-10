@@ -290,6 +290,14 @@ describe("admin", () => {
     expect(lead).toContain("Needs your decision");
     expect(lead).toContain("Do you export?");
     expect(lead).toContain("Listed rate only, said as indicative");
+    // The design's details: intent chip, quotation button greyed, recording row jumping to the transcript.
+    expect(lead).toContain("<dt>Intent</dt>");
+    expect(lead).toMatch(/<button class="btn dark" type="button" disabled title="Coming soon">Send quotation<\/button>/);
+    expect(lead).toContain('href="#transcript">View transcript</a>');
+    expect(lead).toContain("No transcript: this lead was saved before conversations were logged here.");
+    expect(home).toContain("Send quotation");
+    expect(home).toContain('lm-chip new">New</span>');
+    expect(home).toContain("View all actionable leads");
     expect((await get(`${root}/leads/999999`)).status).toBe(404);
     expect((await get(`/s/${BETA}/lead-manager/leads/${id}`)).status).toBe(404);
     // The older admin address redirects here.
@@ -298,6 +306,8 @@ describe("admin", () => {
     const settings = await (await get(`${root}/settings`)).text();
     expect(settings).toContain('aria-checked="true"');
     expect(settings).toContain("Coming soon");
+    expect(settings).toContain("Always on");
+    expect(settings.split('class="lm-guard-ic"').length - 1).toBe(7);
     const off = await fetch(`${base}/admin/sellers/${ALPHA}/voice-price`, {
       method: "POST", headers: { ...auth(PASSWORD), Origin: base, "Content-Type": "application/x-www-form-urlencoded" }, body: "back=lead-manager&price=off", redirect: "manual",
     });
@@ -316,6 +326,7 @@ describe("admin", () => {
     expect(home2).toContain(`href="${root}/calls/call-no-lead"`);
     expect(home2).toContain("Calls to your AI agent");
     expect(home2).toContain("No lead yet");
+    expect(home2).toContain("Join call");
     const callPage = await (await get(`${root}/calls/call-no-lead`)).text();
     expect(callPage).toContain("Call transcript");
     expect(callPage).toContain("Press brake chahiye, 100 ton");
@@ -330,8 +341,16 @@ describe("admin", () => {
     const chatLead = db.insertLead({ createdAt: new Date().toISOString(), seller: ALPHA, sessionId: "alpha:typed-then-call", chatId: "typed-then-call", mobile: "9876500022", name: "Meena", product: "Shearing Machine", requirements: "", quantity: "", city: "" });
     expect((await get(`${root}/calls/typed-then-call`)).headers.get("location")).toBe(`${root}/leads/${chatLead}`);
     const chatLeadPage = await (await get(`${root}/leads/${chatLead}`)).text();
-    expect(chatLeadPage).toContain("Call transcript");
-    expect(chatLeadPage).toContain("1 typed message in the same chat");
+    expect(chatLeadPage).toContain("Chat and call transcript");
+    expect(chatLeadPage).toContain("1 spoken turn · 1 typed message");
+    expect(chatLeadPage).toContain("On the call · ");
+    // A typed chat's words show on its lead too (they used to open only in the admin Chats page).
+    turn("typed-only", false, "Need a hydraulic press", "Sure, which capacity?");
+    const typedLead = db.insertLead({ createdAt: new Date().toISOString(), seller: ALPHA, sessionId: "alpha:typed-only", chatId: "typed-only", mobile: "9876500033", name: "Asha", product: "Hydraulic Press", requirements: "", quantity: "", city: "" });
+    const typedPage = await (await get(`${root}/leads/${typedLead}`)).text();
+    expect(typedPage).toContain("Chat transcript");
+    expect(typedPage).toContain("Need a hydraulic press");
+    expect(typedPage).toContain("Sure, which capacity?");
     expect(await (await get(`${root}?view=calls`)).text()).toContain(`href="${root}/leads/${chatLead}?view=calls"`);
     // The seller website carries the switch, hidden until the page script sees the flag.
     const site = await (await fetch(`${base}/s/${ALPHA}/`)).text();
