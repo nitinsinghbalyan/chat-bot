@@ -8,6 +8,7 @@ import { SessionStore } from "./session.js";
 import { FaqStore } from "./faq.js";
 import { initTracing } from "./tracing.js";
 import { applyPendingRestore } from "./backup.js";
+import { voiceAgentSetting } from "./voice.js";
 
 // A backup restored on /admin is staged on the disk and swapped in here, before anything opens the data.
 applyPendingRestore(paths.data);
@@ -56,6 +57,8 @@ const server = app.listen(config.PORT, () => {
     console.log(`  - ${s.config.slug}: ${s.catalogue.size} catalogue entries, ${s.kb.productCards.length} product cards`);
   }
   if (sellers.size === 0) console.warn(`No sellers found in ${paths.sellers}`);
+  const voiceAgents = sellers.list().filter((s) => !!db.getSetting(voiceAgentSetting(s.config.slug))).map((s) => s.config.slug);
+  console.log(`[voice] ElevenLabs key ${config.ELEVENLABS_API_KEY ? "set" : "missing"}; agents: ${voiceAgents.join(", ") || "none"}`);
   if (!config.ADMIN_PASSWORD) console.warn("ADMIN_PASSWORD is not set: /admin is disabled.");
   if (config.CRAWL_ON_START) void recrawlAll();
   if (config.CRAWL_INTERVAL_HOURS > 0) setInterval(() => void recrawlAll(), config.CRAWL_INTERVAL_HOURS * 3_600_000).unref();
