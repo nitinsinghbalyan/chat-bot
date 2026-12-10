@@ -141,6 +141,8 @@ describe("the voice channel", () => {
     db.createBotKey(ALPHA, live.hash, live.prefix, "ElevenLabs agent", "live");
     db.createBotKey("beta-pumps", other.hash, other.prefix, "Other", "live");
     const voiceFetch = (async (url: string, init?: RequestInit) => {
+      // The agent check at call start (tests/voiceAgent.test.ts covers it): no such agent here.
+      if (String(url).includes("/v1/convai/agents/")) return new Response("{}", { status: 404 });
       signedUrlCalls.push({ url: String(url), key: new Headers(init?.headers).get("xi-api-key") });
       return new Response(JSON.stringify({ signed_url: "wss://api.elevenlabs.io/v1/convai/conversation?agent_id=agent_x&conversation_signature=sig" }), { status: 200 });
     }) as typeof fetch;
@@ -315,12 +317,12 @@ describe("the voice channel", () => {
 
   it("starts a call from the seller's page with a signed URL, once the seller has an agent", async () => {
     expect((await (await fetch(`${base}/api/voice/${ALPHA}`)).json()).enabled).toBe(false);
-    expect((await (await fetch(`${base}/health`)).json()).voice).toEqual({ key: true, agents: [] });
+    expect((await (await fetch(`${base}/health`)).json()).voice).toEqual({ key: true, agents: [], notUsingBot: [] });
     expect((await fetch(`${base}/api/voice/${ALPHA}/session`, { method: "POST" })).status).toBe(404);
     db.setSetting(voiceAgentSetting(ALPHA), "agent_x");
     expect((await (await fetch(`${base}/api/voice/${ALPHA}`)).json()).enabled).toBe(true);
     // /health says whether calls can start, without the key itself.
-    expect((await (await fetch(`${base}/health`)).json()).voice).toEqual({ key: true, agents: [ALPHA] });
+    expect((await (await fetch(`${base}/health`)).json()).voice).toEqual({ key: true, agents: [ALPHA], notUsingBot: [] });
     const r = await fetch(`${base}/api/voice/${ALPHA}/session`, { method: "POST" });
     const body = await r.json();
     expect(body.signedUrl).toMatch(/^wss:\/\/api\.elevenlabs\.io\//);

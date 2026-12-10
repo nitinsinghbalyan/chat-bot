@@ -4,6 +4,7 @@ import express, { type NextFunction, type Request, type Response } from "express
 import { runTurn, type TurnResult } from "./claude.js";
 import { engineSetting, isReplyEngine, runJevTurn, type ReplyEngine } from "./jevEngine.js";
 import { mountVoice, voiceAgentSetting, voicePriceSetting } from "./voice.js";
+import { VoiceAgents } from "./voiceAgent.js";
 import { buildCommit, config, paths } from "./config.js";
 import { hashBotKey, looksLikeBotKey } from "./botKeys.js";
 import type { CatalogueEntry } from "./crawler.js";
@@ -111,7 +112,8 @@ export function createApp(deps: AppDeps) {
   app.set("trust proxy", config.TRUST_PROXY);
   // Chat requests are small; the admin KB upload has its own, larger limit.
   // The voice channel's Custom LLM gets the whole call each turn, so it parses its own, larger body first.
-  mountVoice(app, { sellers, db, sessions, chatTurn, apiCaller: (req, res) => apiCaller(req, res), originAllowed: (req, seller) => originAllowed(req, seller), fetch: deps.voiceFetch, apiKey: deps.elevenLabsApiKey, fillerAfterMs: deps.voiceFillerAfterMs });
+  const voiceAgents = new VoiceAgents({ fetch: deps.voiceFetch, apiKey: deps.elevenLabsApiKey });
+  mountVoice(app, { sellers, db, sessions, chatTurn, apiCaller: (req, res) => apiCaller(req, res), originAllowed: (req, seller) => originAllowed(req, seller), fetch: deps.voiceFetch, apiKey: deps.elevenLabsApiKey, fillerAfterMs: deps.voiceFillerAfterMs, agents: voiceAgents });
   app.use("/api", express.json({ limit: "16kb" }));
 
   const sameHost = (req: Request, url: string | undefined): boolean => {
@@ -171,7 +173,7 @@ export function createApp(deps: AppDeps) {
       model: config.BOT_MODEL,
       jev: { mode: jev.mode(), key: jev.hasKey, model: jev.model },
       // Whether calls can start: the ElevenLabs key is set (never its value), and which sellers have an agent id.
-      voice: { key: !!(deps.elevenLabsApiKey ?? config.ELEVENLABS_API_KEY), agents: sellers.list().filter((s) => !!db.getSetting(voiceAgentSetting(s.config.slug))).map((s) => s.config.slug) },
+      voice: { key: !!(deps.elevenLabsApiKey ?? config.ELEVENLABS_API_KEY), agents: sellers.list().filter((s) => !!db.getSetting(voiceAgentSetting(s.config.slug))).map((s) => s.config.slug), notUsingBot: [...voiceAgents.notUsingBot] },
       tracing: (({ state, host, version, exports, spansExported, exportErrors, lastExportAt, lastExportOk }) => ({
         state,
         host,
@@ -744,7 +746,7 @@ export function createApp(deps: AppDeps) {
   );
 
   // ---- Admin (team only) ----
-  mountAdmin(app, { sellers, db, adminPassword, recrawl: deps.recrawl, sameHost, tracing: tracing.status, testTracing: () => tracing.testConnection(), faq: deps.faq, dataDir: deps.dataDir, restart: deps.restart, jev });
+  mountAdmin(app, { sellers, db, adminPassword, recrawl: deps.recrawl, sameHost, tracing: tracing.status, testTracing: () => tracing.testConnection(), faq: deps.faq, dataDir: deps.dataDir, restart: deps.restart, jev, voiceAgents });
 
   app.use(
     express.static(paths.public, {

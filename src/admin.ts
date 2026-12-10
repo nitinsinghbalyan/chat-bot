@@ -23,7 +23,8 @@ import { backupName, RESTORE_LIMIT_BYTES, stageRestore, writeBackup } from "./ba
 import { buildCommit, config, paths } from "./config.js";
 import { isJevMode, JEV_MODE_SETTING, type JevMode, type JevService } from "./jev.js";
 import { engineSetting, isReplyEngine, type ReplyEngine } from "./jevEngine.js";
-import { VOICE_MODEL_ID, VOICE_PROMPT_LINE, voiceAgentSetting, voiceGreeting, voicePriceSetting } from "./voice.js";
+import { agentExpect, VOICE_MODEL_ID, VOICE_PROMPT_LINE, voiceAgentSetting, voiceGreeting, voicePriceSetting } from "./voice.js";
+import type { AgentCheck, VoiceAgents } from "./voiceAgent.js";
 import { langfuseSessionUrl, type ConnectionTest, type TracingStatus } from "./tracing.js";
 
 /** Maximum characters for each brand persona prompt. */
@@ -48,6 +49,8 @@ export interface AdminDeps {
   jev?: JevService;
   /** Restarts the server after a restore is staged (server.ts exits; Render or systemd starts it again). Unset: the restore waits for the next restart. */
   restart?: () => void;
+  /** Reads and sets up the sellers' ElevenLabs agents (src/voiceAgent.ts) for the Voice card. */
+  voiceAgents?: VoiceAgents;
 }
 
 /** Quotes a CSV cell and defuses spreadsheet formulas (a buyer could type "=HYPERLINK(...)"). */
@@ -868,7 +871,7 @@ ${s.source === "admin" ? `<form method="post" action="/admin/sellers/${slug}/del
     if (q("crawl")) return `<div class="flash ok">Re-crawl started. It takes a few minutes; refresh this page to see the result.</div>`;
     if (q("key") === "revoked") return `<div class="flash ok">✓ Key revoked.</div>`;
     if (q("voice")) {
-      const what: Record<string, string> = { off: "calls turned off", saved: "agent saved", "price-on": "calls will say the listed rate, as indicative", "price-off": "calls won't say any price" };
+      const what: Record<string, string> = { off: "calls turned off", saved: "agent saved", setup: "the agent now uses this bot (Custom LLM, system prompt, first message, backup LLM off). Try a call", "price-on": "calls will say the listed rate, as indicative", "price-off": "calls won't say any price" };
       return `<div class="flash ok">✓ Voice: ${what[q("voice")] ?? "saved"}.</div>`;
     }
     if (q("engine")) return `<div class="flash ok">✓ Reply engine set to ${engineOf(s) === "jev" ? "Jev only" : "Haiku"}.</div>`;
@@ -880,13 +883,15 @@ ${s.source === "admin" ? `<form method="post" action="/admin/sellers/${slug}/del
     return "";
   }
 
+  const originOf = (req: Request) => `${req.protocol}://${req.headers.host}`;
+
   /** One seller's page: summary, knowledge base, extra files, mapping and catalogue; keys, persona and delete in the side column. */
-  function sellerPage(s: SellerContext, req: Request): string {
+  function sellerPage(s: SellerContext, req: Request, agentCheck: AgentCheck | null = null): string {
     const slug = esc(s.config.slug);
     const counts = db.leadCounts();
     const persona = personaState(s);
     const st = sellerStats(s, counts[s.config.slug] ?? 0);
-    const origin = `${req.protocol}://${req.headers.host}`;
+    const origin = originOf(req);
     return shell(
       s.config.name,
       `${crumbs(["Sellers", "/admin"], s.config.name)}
@@ -894,7 +899,7 @@ ${sellerFlash(s, req.query)}
 ${summaryCard(s, st, persona)}
 <div class="cols">
   <div class="cols-main">${attentionCard(s, persona)}${sourcesCard(s)}${mappingCard(s)}${catalogueCard(s, st)}${unansweredCard(s)}</div>
-  <aside class="cols-aside">${engineCard(s)}${voiceCard(s, origin)}${keysCard(s, origin, st.keys)}${personaCard(s, persona)}${dangerCard(s)}</aside>
+  <aside class="cols-aside">${engineCard(s)}${voiceCard(s, origin, agentCheck)}${keysCard(s, origin, st.keys)}${personaCard(s, persona)}${dangerCard(s)}</aside>
 </div>
 <p class="note">Bot slug <code>${slug}</code> · website <a href="/s/${slug}/" target="_blank" rel="noopener">/s/${slug}/</a></p>
 ${VIEWER_DIALOG}
@@ -1080,10 +1085,17 @@ ${DROPZONE_SCRIPT}
   });
 
   // One seller's page (after /admin/sellers/new, which this pattern would otherwise swallow).
-  app.get("/admin/sellers/:seller", requireAdmin, (req, res) => {
+  app.get("/admin/sellers/:seller", requireAdmin, async (req, res) => {
     const s = sellerParam(req);
     if (!s) return void notFound(res);
-    res.send(sellerPage(s, req));
+    // The Voice card's agent check (cached 5 minutes; "Check again" asks ElevenLabs afresh).
+    const agent = db.getSetting(voiceAgentSetting(s.config.slug));
+    const va = d.voiceAgents;
+    let check: AgentCheck | null = null;
+    if (agent && va?.enabled) {
+      check = await va.check(agent, agentExpect(s, originOf(req)), { fresh: req.query.recheck === "1" });
+    }
+    res.send(sellerPage(s, req, check));
   });
 
   app.post("/admin/tracing/test", requireAdmin, sameOriginPost, async (_req, res) => {
@@ -1253,7 +1265,30 @@ ${DROPZONE_SCRIPT}
   // ---- Voice channel (src/voice.ts, docs/VOICE.md): ElevenLabs Agents with this bot as its Custom LLM ----
 
   /** The Voice card on the seller page: the ElevenLabs agent id, and what to set on the agent. */
-  function voiceCard(s: SellerContext, origin: string): string {
+  /** Whether the agent really uses this bot, item by item, and the one-click fix. */
+  function agentCheckBlock(s: SellerContext, c: AgentCheck | null): string {
+    if (!c) return "";
+    const slug = esc(s.config.slug);
+    const tone = c.error ? "warn" : c.ok ? "ok" : c.usesBot ? "warn" : "err";
+    const label = c.error ? "Not checked" : c.ok ? "Ready" : c.usesBot ? "Tidy up" : "Not this bot";
+    const list = c.error
+      ? `<p class="small">Couldn't read the agent: ${esc(c.error)}.</p>`
+      : `<ul class="agent-checks">${c.items.map((i) => `<li class="${i.ok ? "ok" : i.blocking ? "bad" : "warn"}"><span aria-hidden="true">${i.ok ? "✓" : "✗"}</span> ${esc(i.text)}</li>`).join("")}</ul>`;
+    const fix =
+      !c.error && !c.ok
+        ? `<form class="voice-form" method="post" action="/admin/sellers/${slug}/voice/setup" onsubmit="return confirm('Set up the ElevenLabs agent for this bot? It makes a new Live key, saves it as a secret in ElevenLabs and replaces the agent\\'s LLM, system prompt and first message.')">
+    <button class="btn primary small" type="submit">Set up the agent for me</button>
+    <span class="small muted">Makes a new Live key (kept only in ElevenLabs, as a secret), then sets the agent to Custom LLM on this server, our system prompt line and first message, and turns its backup LLM off. Voice and language stay as they are.</span>
+  </form>`
+        : "";
+    return `<div class="agent-check" id="voice-check">
+  <div class="agent-check-head"><b>Agent check</b>${badge(label, tone)}<a class="small" href="/admin/sellers/${slug}?recheck=1#voice-check">Check again</a></div>
+  ${!c.error && !c.usesBot ? `<p class="small warn-text">Calls are not answered by this bot: the agent follows its own prompt, so the flow, knowledge base and price rules don't apply.</p>` : ""}
+  ${list}${fix}
+</div>`;
+  }
+
+  function voiceCard(s: SellerContext, origin: string, check: AgentCheck | null = null): string {
     const slug = esc(s.config.slug);
     const agent = db.getSetting(voiceAgentSetting(s.config.slug)) ?? "";
     const hasKey = !!config.ELEVENLABS_API_KEY;
@@ -1261,7 +1296,7 @@ ${DROPZONE_SCRIPT}
     const sayPrice = db.getSetting(voicePriceSetting(s.config.slug)) !== "off";
     const row = (label: string, sub: string, ctl: string) => `<div class="sw-row"><span><b>${label}</b><span class="muted small">${sub}</span></span>${ctl}</div>`;
     return `<section class="card card-aside" id="voice">
-  <div class="card-head"><div><h2>AI sales agent (voice)</h2></div>${badge(on ? "On" : agent ? "Needs the key" : "Off", on ? "ok" : agent ? "warn" : "")}</div>
+  <div class="card-head"><div><h2>AI sales agent (voice)</h2></div>${on && check && !check.error && !check.usesBot ? badge("Not this bot", "err") : badge(on ? "On" : agent ? "Needs the key" : "Off", on ? "ok" : agent ? "warn" : "")}</div>
   <p class="card-desc">One agent, three journeys. It uses this bot's persona and knowledge base, and every call ends as a lead with notes. ElevenLabs listens and speaks; this bot writes every reply.</p>
   <div class="sw-list">
     ${row("Website and catalogue", "The mic button in the chat widget: the call shows in the chat as it happens", `<input class="sw" type="checkbox" role="switch" disabled${on ? " checked" : ""} aria-label="Website and catalogue calls" title="On when an agent id is saved and the server has the ElevenLabs key">`)}
@@ -1274,6 +1309,7 @@ ${DROPZONE_SCRIPT}
     <label for="voice-agent" class="lbl">ElevenLabs agent id</label>
     <div class="input-row"><input id="voice-agent" type="text" name="agent" maxlength="80" value="${esc(agent)}" placeholder="agent_…" pattern="[A-Za-z0-9_-]*"><button class="btn primary" type="submit">Save</button></div>
   </form>
+  ${agentCheckBlock(s, check)}
   <form class="voice-form" method="post" action="/admin/sellers/${slug}/voice-price">
     <span class="lbl">Listed price on calls</span>
     <div class="kind-choice" role="radiogroup" aria-label="Listed price on calls">
@@ -1319,6 +1355,28 @@ ${DROPZONE_SCRIPT}
     if (agent && !/^[A-Za-z0-9_-]{4,80}$/.test(agent)) return void res.status(400).send(shell("Voice", `<div class="panel empty">An agent id is letters, digits, - and _. <a href="/admin/sellers/${esc(s.config.slug)}#voice">Back</a></div>`));
     db.setSetting(voiceAgentSetting(s.config.slug), agent);
     res.redirect(303, `/admin/sellers/${encodeURIComponent(s.config.slug)}?voice=${agent ? "saved" : "off"}#voice`);
+  });
+
+  // One click: a new Live key, stored only in ElevenLabs as a secret, and the agent pointed at this bot.
+  app.post("/admin/sellers/:seller/voice/setup", requireAdmin, sameOriginPost, async (req, res) => {
+    const s = sellers.get(String(req.params.seller));
+    if (!s) return notFound(res);
+    const slug = s.config.slug;
+    const agent = db.getSetting(voiceAgentSetting(slug));
+    const va = d.voiceAgents;
+    const fail = (msg: string) =>
+      void res.status(502).send(shell("Voice", `<div class="panel empty"><p>${esc(msg)}</p><p><a href="/admin/sellers/${esc(slug)}#voice">Back to ${esc(s.config.name)}</a></p></div>`));
+    if (!agent || !va?.enabled) return fail("Save the agent id first, and add ELEVENLABS_API_KEY on the server.");
+    const { key, hash, prefix } = generateBotKey();
+    const id = db.createBotKey(slug, hash, prefix, "ElevenLabs voice agent (set up automatically)", "live");
+    const r = await va.setup(agent, agentExpect(s, originOf(req)), key);
+    if (!r.ok) {
+      db.revokeBotKey(slug, id);
+      console.error(`[voice] agent setup for ${slug} failed: ${r.error}`);
+      return fail(`The agent wasn't changed. ${r.error}`);
+    }
+    console.log(`[voice] agent ${agent} for ${slug} set up to use this bot`);
+    res.redirect(303, `/admin/sellers/${encodeURIComponent(slug)}?voice=setup&recheck=1#voice-check`);
   });
 
   // ---- Jev product pick (src/jev.ts) ----
