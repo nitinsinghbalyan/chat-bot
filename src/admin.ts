@@ -1733,19 +1733,35 @@ ${preview ? `<details class="panel preview"><summary>Preview: full system prompt
 
   const ASKED: Record<string, string> = { discount: "discount", freight: "freight", delivery_date: "delivery date", samples: "samples", site_visit: "site visit", payment_terms: "payment terms", other: "other" };
   const FLAGS: Record<string, string> = { job_seeker: "Job seeker", spam: "Spam", cannot_supply: "Can't supply" };
-  /** What the bot noted on a lead for the team, under its requirements in the Leads table. */
+  /** What the bot noted on a lead for the team, as chips under its requirements, plus the call summary as a line. */
   function leadNotes(l: StoredLead): string {
-    const parts = [
-      l.flag ? `<span class="badge warn">${esc(FLAGS[l.flag] ?? l.flag)}</span>` : "",
-      l.channel === "voice" ? '<span class="badge info">Call</span>' : "",
-      l.application ? `<b>Use:</b> ${esc(l.application)}` : "",
-      l.relatedProduct ? `<b>Also:</b> ${esc(l.relatedProduct)}` : "",
-      l.buyerAsked?.length ? `<b>Asked for:</b> ${esc(l.buyerAsked.map((a) => ASKED[a] ?? a).join(", "))}` : "",
-      l.callback ? `<b>Call back:</b> ${esc(l.callback)}` : "",
-      l.notes?.length ? `<b>Couldn't answer:</b> ${esc(l.notes.join("; "))}` : "",
-      l.callSummary ? `<b>Summary:</b> ${esc(l.callSummary)}` : "",
+    const chip = (tone: string, text: string, title?: string) => `<span class="tag ${tone}"${title ? ` title="${esc(title)}"` : ""}>${text}</span>`;
+    const chips = [
+      l.flag ? chip("err", esc(FLAGS[l.flag] ?? l.flag)) : "",
+      l.channel === "voice" ? chip("info", "Call") : "",
+      l.application ? chip("", `Use: ${esc(l.application)}`) : "",
+      l.relatedProduct ? chip("info", `Also: ${esc(l.relatedProduct)}`) : "",
+      l.buyerAsked?.length ? chip("orange", `Asked for: ${esc(l.buyerAsked.map((x) => ASKED[x] ?? x).join(", "))}`) : "",
+      l.callback ? chip("ok", `Call back: ${esc(l.callback)}`) : "",
+      l.notes?.length ? chip("warn", `Couldn't answer: ${l.notes.length}`, l.notes.join("\n")) : "",
     ].filter(Boolean);
-    return parts.length ? `<span class="lead-notes">${parts.join(" · ")}</span>` : "";
+    return `${chips.length ? `<div class="tags lead-tags">${chips.join("")}</div>` : ""}${l.callSummary ? `<p class="lead-summary">“${esc(l.callSummary)}”</p>` : ""}`;
+  }
+
+  /** A lead's requirement ("Capacity: 100 ton; Bed: 3 m") as chips. */
+  function requirementChips(text: string): string {
+    const parts = text.split(/\s*;\s*/).map((x) => x.trim()).filter(Boolean);
+    return parts.length ? `<div class="tags">${parts.map((x) => `<span class="tag">${esc(x)}</span>`).join("")}</div>` : "";
+  }
+
+  /** "10 Dec" and "12:06 pm" in IST. */
+  function dayTime(v: string): { day: string; time: string } {
+    const dt = new Date(v);
+    if (isNaN(dt.getTime())) return { day: "", time: "" };
+    return {
+      day: dt.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" }),
+      time: dt.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit", hour12: true }),
+    };
   }
 
   app.get("/admin/leads.csv", requireAdmin, (req, res) => {
@@ -1764,29 +1780,74 @@ ${preview ? `<details class="panel preview"><summary>Preview: full system prompt
     const filter = sellerFilter(req);
     const name = (slug: string) => sellers.get(slug)?.config.name ?? slug;
     const withTest = req.query.test === "1";
-    const leads = db.listLeads(500, filter, { includeTest: withTest });
+    const days = req.query.days === "7" || req.query.days === "30" ? Number(req.query.days) : 0;
+    const since = days ? Date.now() - days * 86_400_000 : 0;
+    const leads = db.listLeads(500, filter, { includeTest: withTest }).filter((l) => !since || new Date(l.createdAt).getTime() >= since);
     const tests = db.testLeadCount(filter);
     const qs = (o: Record<string, string | undefined>) => {
       const p = new URLSearchParams(Object.entries(o).filter((e): e is [string, string] => !!e[1]));
       return p.size ? `?${p}` : "";
     };
+    const chatHref = (l: StoredLead) => (l.chatId && db.hasChat(l.chatId) ? `/admin/chats/${encodeURIComponent(l.chatId)}` : `/admin/transcript/${encodeURIComponent(l.sessionId)}${l.chatId ? `?chat=${encodeURIComponent(l.chatId)}` : ""}`);
+    const trace = (l: StoredLead, big = false) => {
+      const lf = l.chatId ? `${l.seller}:${l.chatId}` : null;
+      const url = lf && d.tracing ? langfuseSessionUrl(d.tracing, lf) : null;
+      return url ? `<a class="btn${big ? "" : " small"} icon-btn" href="${esc(url)}" target="_blank" rel="noopener" title="Open the trace in Langfuse (${esc(lf!)})" aria-label="Open the trace in Langfuse">${icon("external", 14)}</a>` : `<span class="lbl" title="No trace recorded">No trace</span>`;
+    };
+    const buyer = (l: StoredLead) =>
+      `<div class="strong">${esc(l.name)}${l.test ? ' <span class="badge info">Test</span>' : ""}</div><div class="lbl tnum">${esc(l.mobile)}</div>${l.mobileVerified === false ? '<span class="tag warn" title="Taken on a voice call without an OTP">Call, no OTP</span>' : ""}${l.buyerId ? `<div class="lbl">Buyer id ${esc(l.buyerId)}</div>` : ""}`;
+    const closing = (l: StoredLead) => {
+      const lines = [
+        l.quantity ? esc(l.quantity) : "",
+        l.buyerType ? `${esc(l.buyerType.charAt(0).toUpperCase() + l.buyerType.slice(1))}${l.firm ? ` · ${esc(l.firm)}` : ""}` : "",
+        l.timeframe ? esc(l.timeframe) : "",
+        l.city ? esc(l.city) : "",
+      ].filter(Boolean);
+      return lines.length ? lines.map((x, i) => `<div${i ? ' class="lbl"' : ""}>${x}</div>`).join("") : '<span class="lbl">Not captured</span>';
+    };
+    const searchText = (l: StoredLead) => esc([l.name, l.mobile, l.product, l.requirements, name(l.seller), l.city, l.firm ?? "", l.application ?? ""].join(" ").toLowerCase());
     const rows = leads
-      .map(
-        (l) =>
-          `<tr><td>${esc(fmtIST(l.createdAt))}</td><td>${esc(name(l.seller))}</td><td>${esc(l.name)}${l.test ? ' <span class="badge info">Test</span>' : ""}${l.buyerId ? `<br><span class="muted small">Buyer id ${esc(l.buyerId)}</span>` : ""}</td><td>${esc(l.mobile)}${l.mobileVerified === false ? '<br><span class="badge warn" title="Taken on a voice call without an OTP">Call, no OTP</span>' : ""}</td><td>${esc(l.product)}</td><td>${esc(l.requirements)}${leadNotes(l)}</td><td>${esc(l.quantity)}</td><td>${esc(l.buyerType ? l.buyerType.charAt(0).toUpperCase() + l.buyerType.slice(1) : "")}${l.firm ? `<br><span class="muted small">${esc(l.firm)}</span>` : ""}</td><td>${esc(l.timeframe ?? "")}</td><td>${esc(l.city)}</td><td><a class="btn small" href="${l.chatId && db.hasChat(l.chatId) ? `/admin/chats/${encodeURIComponent(l.chatId)}` : `/admin/transcript/${encodeURIComponent(l.sessionId)}${l.chatId ? `?chat=${encodeURIComponent(l.chatId)}` : ""}`}">Chat</a>${sessionLink(l.chatId ? `${l.seller}:${l.chatId}` : null)}</td></tr>`,
-      )
+      .map((l) => {
+        const t = dayTime(l.createdAt);
+        return `<tr data-q="${searchText(l)}"><td title="${esc(fmtIST(l.createdAt))}"><div class="strong">${esc(t.day)}</div><div class="lbl">${esc(t.time)}</div></td><td>${esc(name(l.seller))}</td><td>${buyer(l)}</td><td class="strong">${esc(l.product)}</td><td>${requirementChips(l.requirements)}${leadNotes(l)}</td><td>${closing(l)}</td><td><div class="acts"><a class="btn small" href="${chatHref(l)}">Chat</a>${trace(l)}</div></td></tr>`;
+      })
+      .join("");
+    const cards = leads
+      .map((l) => {
+        const t = dayTime(l.createdAt);
+        return `<li class="lead-card" data-q="${searchText(l)}"><div class="lead-card-top"><div><div class="lead-card-title">${esc(l.product || "Product not named")}</div><div class="lbl">${esc(name(l.seller))}</div></div><div class="lbl r">${esc(t.day)}<br>${esc(t.time)}</div></div>${requirementChips(l.requirements)}${leadNotes(l)}<div class="lead-card-close">${closing(l)}</div><div class="lead-card-foot"><div>${buyer(l)}</div><a class="btn" href="${chatHref(l)}">Open chat</a>${trace(l, true)}</div></li>`;
+      })
       .join("");
     const options = [`<option value="">All sellers</option>`, ...sellers.list().map((s) => `<option value="${esc(s.config.slug)}"${s.config.slug === filter ? " selected" : ""}>${esc(s.config.name)}</option>`)].join("");
+    const dayOpt = (v: string, label: string) => `<option value="${v}"${String(days || "") === v ? " selected" : ""}>${label}</option>`;
     res.send(
       shell(
         filter ? `Leads: ${name(filter)}` : "Leads",
-        `<div class="page-head"><div><h1>Leads</h1><p class="muted">${plural(leads.length, "verified lead")}${filter ? ` for ${esc(name(filter))}` : ""}${withTest ? ", test chats included" : ""}, newest first</p></div></div>
-<form method="get" class="toolbar"><select name="seller" aria-label="Seller" onchange="this.form.submit()">${options}</select><label class="check"><input type="checkbox" name="test" value="1"${withTest ? " checked" : ""} onchange="this.form.submit()"> Show test chats${tests ? ` (${tests})` : ""}</label><a class="btn" href="/admin/leads.csv${esc(qs({ seller: filter, test: withTest ? "1" : undefined }))}">Download CSV</a></form>
-<div class="table-wrap">${
-          rows
-            ? `<table><thead><tr><th>When</th><th>Seller</th><th>Name</th><th>Mobile</th><th>Product</th><th>Requirement</th><th>Qty</th><th>Buying as</th><th>Time frame</th><th>Delivery city</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
-            : '<div class="empty">No leads yet.</div>'
-        }</div>`,
+        `<div class="page-head"><div><h1>Leads</h1><p>${plural(leads.length, "verified lead")}${filter ? ` for ${esc(name(filter))}` : ""}${days ? ` in the last ${days} days` : ""}${withTest ? ", test chats included" : ""}, newest first. A lead is saved once the buyer verifies their mobile with an OTP (or gives it on a call).</p></div><a class="btn" href="/admin/leads.csv${esc(qs({ seller: filter, test: withTest ? "1" : undefined }))}">${icon("download", 14)} Download CSV</a></div>
+<form method="get" class="toolbar">
+  <label class="search">${icon("search", 16)}<input type="search" id="lead-filter" aria-label="Search leads" placeholder="Search buyer, product or mobile"></label>
+  <select name="seller" aria-label="Seller" onchange="this.form.submit()">${options}</select>
+  <select name="days" aria-label="Date range" onchange="this.form.submit()">${dayOpt("", "Any time")}${dayOpt("7", "Last 7 days")}${dayOpt("30", "Last 30 days")}</select>
+  <label class="check push"><input type="checkbox" name="test" value="1"${withTest ? " checked" : ""} onchange="this.form.submit()"> Include test chats${tests ? ` <span class="lbl">(${tests})</span>` : ""}</label>
+</form>
+${
+  rows
+    ? `<div class="table-wrap lead-table"><table class="t"><thead><tr><th scope="col">Received</th><th scope="col">Seller</th><th scope="col">Buyer</th><th scope="col">Product</th><th scope="col">Requirement</th><th scope="col">Qty · type · when · city</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>
+<ul class="lead-cards" aria-label="Leads">${cards}</ul>
+<p class="empty-filter card empty" hidden>No lead matches that search.</p>`
+    : '<div class="card empty">No leads yet.</div>'
+}
+<script>
+(function () {
+  var q = document.getElementById("lead-filter"), none = document.querySelector(".empty-filter");
+  if (!q) return;
+  q.addEventListener("input", function () {
+    var v = q.value.trim().toLowerCase(), shown = 0;
+    document.querySelectorAll("[data-q]").forEach(function (el) { var hit = !v || el.getAttribute("data-q").indexOf(v) >= 0; el.hidden = !hit; if (hit && el.tagName === "TR") shown++; });
+    if (none) none.hidden = shown > 0;
+  });
+})();
+</script>`,
         "leads",
       ),
     );
