@@ -319,6 +319,10 @@ export class ChatDb {
         this.db.exec(`ALTER TABLE leads ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`);
       }
     }
+    // 0 when the mobile was taken on a voice call without an OTP (Dec 2026).
+    if (!(this.db.prepare("PRAGMA table_info(leads)").all() as Array<{ name: string }>).some((c) => c.name === "mobile_verified")) {
+      this.db.exec("ALTER TABLE leads ADD COLUMN mobile_verified INTEGER NOT NULL DEFAULT 1");
+    }
     // Keys made before key kinds existed served simulators, so they stay test keys.
     if (!(this.db.prepare("PRAGMA table_info(bot_keys)").all() as Array<{ name: string }>).some((c) => c.name === "kind")) {
       this.db.exec("ALTER TABLE bot_keys ADD COLUMN kind TEXT NOT NULL DEFAULT 'test'");
@@ -579,8 +583,8 @@ export class ChatDb {
     return Number(
       this.db
         .prepare(
-          `INSERT INTO leads (created_at, seller, session_id, mobile, name, product, requirements, quantity, city, page_url, chat_id, test, buyer_id, buyer_type, firm_name, timeframe)
-           VALUES (@createdAt, @seller, @sessionId, @mobile, @name, @product, @requirements, @quantity, @city, @pageUrl, @chatId, @test, @buyerId, @buyerType, @firm, @timeframe)`,
+          `INSERT INTO leads (created_at, seller, session_id, mobile, name, product, requirements, quantity, city, page_url, chat_id, test, buyer_id, buyer_type, firm_name, timeframe, mobile_verified)
+           VALUES (@createdAt, @seller, @sessionId, @mobile, @name, @product, @requirements, @quantity, @city, @pageUrl, @chatId, @test, @buyerId, @buyerType, @firm, @timeframe, @mobileVerified)`,
         )
         .run({
           createdAt: lead.createdAt,
@@ -599,14 +603,17 @@ export class ChatDb {
           buyerType: lead.buyerType ?? "",
           firm: lead.firm ?? "",
           timeframe: lead.timeframe ?? "",
+          mobileVerified: lead.mobileVerified === false ? 0 : 1,
         }).lastInsertRowid,
     );
   }
 
   /** Updates the requirement details of a session's lead (save_lead called again after the ISQs). */
-  updateLead(seller: string, sessionId: string, fields: Pick<Lead, "product" | "requirements" | "quantity" | "city" | "buyerType" | "firm" | "timeframe">): boolean {
+  updateLead(seller: string, sessionId: string, fields: Pick<Lead, "product" | "requirements" | "quantity" | "city" | "buyerType" | "firm" | "timeframe" | "mobileVerified"> & { mobile?: string }): boolean {
     const row = this.db.prepare("SELECT id FROM leads WHERE seller = ? AND session_id = ? ORDER BY id DESC LIMIT 1").get(seller, sessionId) as { id: number } | undefined;
     if (!row) return false;
+    // A mobile taken on a call can be corrected (save_mobile again); an OTP-verified one never changes here.
+    if (fields.mobileVerified === false && fields.mobile) this.db.prepare("UPDATE leads SET mobile = ?, mobile_verified = 0 WHERE id = ?").run(fields.mobile, row.id);
     this.db
       .prepare("UPDATE leads SET product = @product, requirements = @requirements, quantity = @quantity, city = @city, buyer_type = @buyerType, firm_name = @firm, timeframe = @timeframe WHERE id = @id")
       .run({ product: fields.product, requirements: fields.requirements, quantity: fields.quantity, city: fields.city, buyerType: fields.buyerType ?? "", firm: fields.firm ?? "", timeframe: fields.timeframe ?? "", id: row.id });
@@ -637,6 +644,7 @@ export class ChatDb {
       ...(r.buyer_type ? { buyerType: r.buyer_type } : {}),
       ...(r.firm_name ? { firm: r.firm_name } : {}),
       ...(r.timeframe ? { timeframe: r.timeframe } : {}),
+      ...(r.mobile_verified === 0 ? { mobileVerified: false } : {}),
     }));
   }
 

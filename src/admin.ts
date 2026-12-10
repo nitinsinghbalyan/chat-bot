@@ -22,7 +22,7 @@ import { backupName, RESTORE_LIMIT_BYTES, stageRestore, writeBackup } from "./ba
 import { buildCommit, config, paths } from "./config.js";
 import { isJevMode, JEV_MODE_SETTING, type JevMode, type JevService } from "./jev.js";
 import { engineSetting, isReplyEngine, type ReplyEngine } from "./jevEngine.js";
-import { VOICE_MODEL_ID, VOICE_PROMPT_LINE, voiceAgentSetting } from "./voice.js";
+import { VOICE_MODEL_ID, VOICE_PROMPT_LINE, voiceAgentSetting, voiceGreeting } from "./voice.js";
 import { langfuseSessionUrl, type ConnectionTest, type TracingStatus } from "./tracing.js";
 
 /** Maximum characters for each brand persona prompt. */
@@ -1129,7 +1129,7 @@ ${DROPZONE_SCRIPT}
     return `<section class="card card-aside" id="voice">
   <div class="card-head"><div><h2>Voice calls</h2></div>${badge(on ? "On" : agent ? "Needs the key" : "Off", on ? "ok" : agent ? "warn" : "")}</div>
   <p class="card-desc">A <b>Talk to us</b> button on the seller's pages starts a live voice call. ElevenLabs listens and speaks; this bot writes every reply, the same as the chat. Set up in docs/VOICE.md.</p>
-  <dl class="kv voice-kv"><dt>Custom LLM URL</dt><dd><code>${esc(origin)}/api/v1/bots/${slug}/voice/v1</code></dd><dt>Model id</dt><dd><code>${VOICE_MODEL_ID}</code></dd><dt>API key</dt><dd>a <b>Live</b> key from the Bot API card, saved as a secret on the agent</dd><dt>System prompt</dt><dd><code>Sales assistant for ${esc(s.config.name)}. ${esc(VOICE_PROMPT_LINE)}</code><br><span class="small muted">Paste exactly: the call id line is how each turn finds its call.</span></dd></dl>
+  <dl class="kv voice-kv"><dt>Custom LLM URL</dt><dd><code>${esc(origin)}/api/v1/bots/${slug}/voice/v1</code></dd><dt>Model id</dt><dd><code>${VOICE_MODEL_ID}</code></dd><dt>API key</dt><dd>a <b>Live</b> key from the Bot API card, saved as a secret on the agent</dd><dt>System prompt</dt><dd><code>Sales assistant for ${esc(s.config.name)}. ${esc(VOICE_PROMPT_LINE)}</code><br><span class="small muted">Paste exactly: the call id line is how each turn finds its call.</span></dd><dt>First message</dt><dd><code>${esc(voiceGreeting(s.config.name))}</code><br><span class="small muted">The call asks the need first and takes the mobile at the end, without an OTP. The rules are in <code>prompts/voice.md</code>.</span></dd></dl>
   ${hasKey ? "" : `<p class="small warn-text">Add <code>ELEVENLABS_API_KEY</code> on the server to turn calls on.</p>`}
   <form class="voice-form" method="post" action="/admin/sellers/${slug}/voice">
     <label for="voice-agent">ElevenLabs agent id</label>
@@ -1633,10 +1633,10 @@ ${preview ? `<details class="panel preview"><summary>Preview: full system prompt
 
   app.get("/admin/leads.csv", requireAdmin, (req, res) => {
     const cols = ["createdAt", "seller", "name", "mobile", "product", "requirements", "quantity", "buyerType", "firm", "timeframe", "city", "pageUrl", "sessionId", "buyerId"] as const;
-    const lines = [[...cols, "langfuseSession", ...(req.query.test === "1" ? ["test"] : [])].join(",")];
+    const lines = [[...cols, "langfuseSession", "mobileVerified", ...(req.query.test === "1" ? ["test"] : [])].join(",")];
     const withTest = req.query.test === "1";
     for (const lead of db.listLeads(10_000, sellerFilter(req), { includeTest: withTest })) {
-      lines.push([...cols.map((c) => csvCell(lead[c] ?? "")), csvCell(lead.chatId ? `${lead.seller}:${lead.chatId}` : ""), ...(withTest ? [lead.test ? "test" : ""] : [])].join(","));
+      lines.push([...cols.map((c) => csvCell(lead[c] ?? "")), csvCell(lead.chatId ? `${lead.seller}:${lead.chatId}` : ""), lead.mobileVerified === false ? "no (call)" : "yes", ...(withTest ? [lead.test ? "test" : ""] : [])].join(","));
     }
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="leads${sellerFilter(req) ? `-${sellerFilter(req)}` : ""}.csv"`);
@@ -1656,7 +1656,7 @@ ${preview ? `<details class="panel preview"><summary>Preview: full system prompt
     const rows = leads
       .map(
         (l) =>
-          `<tr><td>${esc(fmtIST(l.createdAt))}</td><td>${esc(name(l.seller))}</td><td>${esc(l.name)}${l.test ? ' <span class="badge info">Test</span>' : ""}${l.buyerId ? `<br><span class="muted small">Buyer id ${esc(l.buyerId)}</span>` : ""}</td><td>${esc(l.mobile)}</td><td>${esc(l.product)}</td><td>${esc(l.requirements)}</td><td>${esc(l.quantity)}</td><td>${esc(l.buyerType ? l.buyerType.charAt(0).toUpperCase() + l.buyerType.slice(1) : "")}${l.firm ? `<br><span class="muted small">${esc(l.firm)}</span>` : ""}</td><td>${esc(l.timeframe ?? "")}</td><td>${esc(l.city)}</td><td><a class="btn small" href="${l.chatId && db.hasChat(l.chatId) ? `/admin/chats/${encodeURIComponent(l.chatId)}` : `/admin/transcript/${encodeURIComponent(l.sessionId)}${l.chatId ? `?chat=${encodeURIComponent(l.chatId)}` : ""}`}">Chat</a>${sessionLink(l.chatId ? `${l.seller}:${l.chatId}` : null)}</td></tr>`,
+          `<tr><td>${esc(fmtIST(l.createdAt))}</td><td>${esc(name(l.seller))}</td><td>${esc(l.name)}${l.test ? ' <span class="badge info">Test</span>' : ""}${l.buyerId ? `<br><span class="muted small">Buyer id ${esc(l.buyerId)}</span>` : ""}</td><td>${esc(l.mobile)}${l.mobileVerified === false ? '<br><span class="badge warn" title="Taken on a voice call without an OTP">Call, no OTP</span>' : ""}</td><td>${esc(l.product)}</td><td>${esc(l.requirements)}</td><td>${esc(l.quantity)}</td><td>${esc(l.buyerType ? l.buyerType.charAt(0).toUpperCase() + l.buyerType.slice(1) : "")}${l.firm ? `<br><span class="muted small">${esc(l.firm)}</span>` : ""}</td><td>${esc(l.timeframe ?? "")}</td><td>${esc(l.city)}</td><td><a class="btn small" href="${l.chatId && db.hasChat(l.chatId) ? `/admin/chats/${encodeURIComponent(l.chatId)}` : `/admin/transcript/${encodeURIComponent(l.sessionId)}${l.chatId ? `?chat=${encodeURIComponent(l.chatId)}` : ""}`}">Chat</a>${sessionLink(l.chatId ? `${l.seller}:${l.chatId}` : null)}</td></tr>`,
       )
       .join("");
     const options = [`<option value="">All sellers</option>`, ...sellers.list().map((s) => `<option value="${esc(s.config.slug)}"${s.config.slug === filter ? " selected" : ""}>${esc(s.config.name)}</option>`)].join("");

@@ -7,12 +7,12 @@ import { config } from "./config.js";
 import type { CatalogueEntry } from "./crawler.js";
 import { OutputFilter, REPLACEMENTS, type Intervention } from "./guardrails.js";
 import type { KnowledgeBase } from "./kb.js";
-import { renderUserPrompt } from "./prompts.js";
+import { renderUserPrompt, voiceRules } from "./prompts.js";
 import type { JevService } from "./jev.js";
 import type { CallRecord, ProductPicks } from "./productPick.js";
 import type { Session } from "./session.js";
 import type { MediaCard } from "./media.js";
-import { describeLeadStatus, executeTool, toolDefinitions, type EnquirySummary, type LeadSink, type MediaSharer } from "./tools.js";
+import { describeLeadStatus, executeTool, toolDefinitions, voiceToolDefinitions, type EnquirySummary, type LeadSink, type MediaSharer } from "./tools.js";
 import { costDetails, noTracing, OTP_MASK, usageDetails, type Observation, type TraceSink } from "./tracing.js";
 
 export type AskFor = "mobile" | "otp" | "name" | null;
@@ -75,14 +75,8 @@ export interface TurnResult {
 const MAX_TOOL_ROUNDS = 4;
 export const MAX_HISTORY_TURNS = 40;
 
-/** The rules for a voice call (docs/VOICE.md), added to the turn as an operator note. */
-export const VOICE_NOTE = [
-  "This is a live voice call: the buyer hears your reply spoken aloud and speaks theirs (digits may arrive as words).",
-  "Write plain spoken sentences, one or two short ones: no lists, markdown, links, emojis or symbols.",
-  "When you call show_options, don't list the options in your reply: they are read out after it and shown beside the call.",
-  "Price on this call (replaces guardrail G1 here only): when the buyer asks, you may say a product's listed price from <seller_catalogue> (\"Listed price (indicative; voice calls only)\"), saying it is indicative and that our team confirms the final quote.",
-  "Never give a discount, match a competitor's price, lock a rate, state a GST rate or a total, or give a price that isn't listed.",
-].join(" ");
+/** The rules for a voice call (prompts/voice.md, docs/VOICE.md), added to each turn of a call as an operator note. */
+export const VOICE_NOTE = voiceRules();
 
 /** The listed prices of the catalogue entries this chat has seen: the only amounts a voice reply may say. */
 export const listedPrices = (session: Session): string[] => [...session.seenCatalogue.values()].map((e) => e.price_text ?? "").filter(Boolean);
@@ -198,6 +192,8 @@ export async function runTurn(
   }
 
   const trace = deps.trace ?? noTracing;
+  // A call: need first, the mobile at the end without an OTP, at most a few spec questions (tools.ts, isqTracker.ts).
+  if (opts.voice) session.lead.channel = "voice";
   const leadStageBefore = session.lead.stage;
   // While an OTP is expected, the buyer's message is the code: keep it out of the trace.
   const traceText = (t: string) => (leadStageBefore === "otp_sent" ? t.split(buyerText).join(OTP_MASK) : t);
@@ -273,7 +269,7 @@ export async function runTurn(
         // Auto-cache the conversation prefix as well, so long chats stay cheap.
         cache_control: { type: "ephemeral" },
         messages,
-        tools: toolDefinitions,
+        tools: session.lead.channel === "voice" ? voiceToolDefinitions : toolDefinitions,
         tool_choice: { type: "auto" },
         output_config: { effort: config.BOT_EFFORT },
         ...(config.BOT_FALLBACKS && hasServerFallback(model) ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const } : {}),
@@ -352,6 +348,8 @@ export async function runTurn(
           markAsked(session.lead, plan(), r.ui.chips);
         }
         if (r.ui?.summary) summary = r.ui.summary;
+        // save_mobile on a call: the reply may read the buyer's own number back.
+        if (session.lead.mobile) filter.allowPhone(session.lead.mobile);
         if (r.ui?.cards) for (const c of r.ui.cards) if (cards.length < 12 && !cards.some((x) => x.url === c.url && x.type === c.type)) cards.push(c);
         if (tu.name === "save_lead" && !r.isError) leadEvents.push(savedBefore ? "updated" : "captured");
         tool.update({

@@ -163,43 +163,51 @@ describe("the voice channel", () => {
     expect(r.lines.at(-1)).toBe("data: [DONE]");
     expect(r.chunks[0]).toMatchObject({ object: "chat.completion.chunk", model: "seller-bot", choices: [{ index: 0, delta: { role: "assistant" } }] });
     expect(r.chunks.at(-1).choices[0].finish_reason).toBe("stop");
-    expect(r.reply).toBe("Welcome to Alpha Presses. Please tell me your 10-digit mobile number to get started.");
+    expect(r.reply).toBe("Namaste! I'm the AI assistant for Alpha Presses. Which product are you looking for?");
     expect(requests).toHaveLength(0);
   });
 
-  it("runs a whole call through the same bot: spoken mobile and OTP, buttons read out and shown beside the call", async () => {
+  it("runs a whole call through the same bot: need first, buttons read out and shown beside the call, the mobile at the end without an OTP", async () => {
     const call = new FakeElevenLabs(completions(), live.key, "sess-voice-000000003");
-    call.messages.push({ role: "assistant", content: "Welcome to Alpha Presses. Please tell me your 10-digit mobile number." });
+    call.messages.push({ role: "assistant", content: "Namaste! I'm the AI assistant for Alpha Presses. Which product are you looking for?" });
 
-    script.push(tool("send_otp", { mobile: "9876543210" }), text("I've sent an OTP to xxxxxx3210. Please say it."));
-    let r = await call.turn("nine eight seven six five four three two one zero");
-    // The buyer's words reached the bot as digits, with the voice-call rules in the turn.
+    // The need comes first: no mobile or OTP asked, and the call's tools have save_mobile instead of the OTP login.
+    script.push(
+      tool("save_lead", { name: "", product: "CNC press brake", specs: [], requirements: "", quantity: "", buyer_type: "", firm: "", timeframe: "", city: "", complete: false }),
+      tool("show_options", { options: ["CNC press brake", "NC press brake"] }, "Sure. Which press brake do you need?"),
+    );
+    let r = await call.turn("I need a press brake");
     const turn1 = requests.at(-2).messages.at(-1).content.at(-1).text as string;
-    expect(turn1).toContain("<buyer_message>\n9876543210\n</buyer_message>");
+    expect(turn1).toContain("<buyer_message>\nI need a press brake\n</buyer_message>");
+    expect(turn1).toContain("Voice call: there is no login or OTP");
     expect(turn1).toContain("This is a live voice call");
-    expect(r.reply).toBe("I've sent an OTP to the number ending 3210. Please say it.");
+    const tools = requests.at(-1).tools.map((t: { name: string }) => t.name);
+    expect(tools).toContain("save_mobile");
+    expect(tools).not.toContain("send_otp");
+    expect(r.reply).toBe("Sure. Which press brake do you need? You can say CNC press brake or NC press brake.");
 
     // ElevenLabs sends the same turn again: the same reply, and no new model call.
     const before = requests.length;
     call.messages.pop();
     r = await call.turn(undefined);
-    expect(r.reply).toBe("I've sent an OTP to the number ending 3210. Please say it.");
+    expect(r.reply).toBe("Sure. Which press brake do you need? You can say CNC press brake or NC press brake.");
     expect(requests.length).toBe(before);
 
-    script.push(tool("verify_otp", { otp: "12345" }), text("You're verified. May I have your name?"));
-    r = await call.turn("one two three four five");
-    expect(r.reply).toBe("You're verified. May I have your name?");
+    // The page shows the same buttons beside the call; nothing is saved before the mobile.
+    let ui = await (await fetch(`${base}/api/voice/${ALPHA}/ui?sessionId=sess-voice-000000003`)).json();
+    expect(ui.ui).toMatchObject({ chips: ["CNC press brake", "NC press brake"], askFor: null, leadStage: "none" });
 
-    script.push(
-      tool("save_lead", { name: "Ramesh", product: "", specs: [], requirements: "", quantity: "", buyer_type: "", firm: "", timeframe: "", city: "", complete: false }),
-      tool("show_options", { options: ["CNC press brake", "NC press brake"] }, "Thanks Ramesh. Which press brake do you need?"),
-    );
-    r = await call.turn("Ramesh");
-    expect(r.reply).toBe("Thanks Ramesh. Which press brake do you need? You can say CNC press brake or NC press brake.");
-
-    // The page shows the same buttons beside the call.
-    const ui = await (await fetch(`${base}/api/voice/${ALPHA}/ui?sessionId=sess-voice-000000003`)).json();
-    expect(ui.ui).toMatchObject({ chips: ["CNC press brake", "NC press brake"], askFor: null, leadStage: "captured" });
+    script.push(tool("save_lead", { name: "Ramesh", product: "CNC press brake", specs: [], requirements: "", quantity: "2 pieces", buyer_type: "", firm: "", timeframe: "", city: "", complete: false }), text("Thanks Ramesh. Your mobile number, please?"));
+    r = await call.turn("I am Ramesh, need two");
+    // The mobile said as words reaches the bot as digits and is saved without an OTP.
+    script.push(tool("save_mobile", { mobile: "9876543210" }), text("That's 98765 43210, right?"));
+    r = await call.turn("nine eight seven six five four three two one zero");
+    expect(requests.at(-2).messages.at(-1).content.at(-1).text).toContain("<buyer_message>\n9876543210\n</buyer_message>");
+    expect(r.reply).toBe("That's 98765 43210, right?");
+    ui = await (await fetch(`${base}/api/voice/${ALPHA}/ui?sessionId=sess-voice-000000003`)).json();
+    expect(ui.ui.leadStage).toBe("captured");
+    const lead = db.listLeads(10, ALPHA).find((l) => l.name === "Ramesh")!;
+    expect(lead).toMatchObject({ mobile: "9876543210", product: "CNC press brake", quantity: "2 pieces", mobileVerified: false });
 
     // The chat is in the Chats log as a voice call, with its lead.
     const chat = db.listChats({ source: "voice" }, {}).rows[0]!;
@@ -258,11 +266,11 @@ describe("the voice channel", () => {
   it("finds the call from the system prompt's call id line when the agent sends no extra body", async () => {
     const call = new FakeElevenLabs(completions(), live.key);
     call.messages[0].content = "Sales assistant for Alpha Presses. Call id: sess-voice-prompt-0001";
-    script.push(tool("send_otp", { mobile: "9876543210" }), text("I've sent an OTP to xxxxxx3210. Please say it."));
-    const r = await call.turn("9876543210");
+    script.push(text("Which press brake do you need?"));
+    const r = await call.turn("I need a press brake");
     expect(r.status).toBe(200);
-    expect(r.reply).toContain("the number ending 3210");
+    expect(r.reply).toBe("Which press brake do you need?");
     const ui = await (await fetch(`${base}/api/voice/${ALPHA}/ui?sessionId=sess-voice-prompt-0001`)).json();
-    expect(ui.ui.leadStage).toBe("otp_sent");
+    expect(ui.ui.leadStage).toBe("none");
   });
 });

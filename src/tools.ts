@@ -119,7 +119,28 @@ export const toolDefinitions: Anthropic.Beta.BetaTool[] = [
   },
 ];
 
+/** Voice calls only: the mobile number, taken without an OTP near the end of the call. */
+const saveMobileTool: Anthropic.Beta.BetaTool = {
+  name: "save_mobile",
+  description:
+    "Voice calls only. Save the buyer's 10-digit mobile number so our team can call them back; there is no OTP on a call. Call it after the buyer says their number (digits may arrive as words), and again if they correct it. Then read the number back to confirm it.",
+  strict: true,
+  eager_input_streaming: true,
+  input_schema: {
+    type: "object",
+    properties: {
+      mobile: { type: "string", description: "The mobile number as the buyer said it, in digits." },
+    },
+    required: ["mobile"],
+    additionalProperties: false,
+  },
+};
+
+/** The tools on a voice call: save_mobile instead of the OTP login. */
+export const voiceToolDefinitions: Anthropic.Beta.BetaTool[] = [saveMobileTool, ...toolDefinitions.filter((t) => t.name !== "send_otp" && t.name !== "verify_otp")];
+
 const inputSchemas = {
+  save_mobile: z.object({ mobile: z.string().max(40) }).strict(),
   send_otp: z.object({ mobile: z.string().max(40) }).strict(),
   verify_otp: z.object({ otp: z.string().max(20) }).strict(),
   save_lead: z
@@ -192,6 +213,8 @@ export interface Lead {
   buyerType?: string;
   firm?: string;
   timeframe?: string;
+  /** False when the mobile was taken on a voice call without an OTP. */
+  mobileVerified?: boolean;
 }
 
 export type LeadSink = (lead: Lead) => void;
@@ -239,6 +262,7 @@ export function mergeDetails(prev: EnquiryDetails | undefined, input: SaveLeadIn
   take("firm", input.firm);
   take("timeframe", input.timeframe);
   take("city", input.city);
+  take("requirements", requirementsText(input));
   const kind = buyerKind(next.buyerType);
   if (kind) next.buyerType = kind;
   return next;
@@ -255,6 +279,17 @@ export function closingStep(d: EnquiryDetails, unit?: string): string | null {
   if (buyerKind(d.buyerType) === "business" && !d.firm) return "their firm or company name: ask it in words without buttons";
   if (!d.timeframe) return `when they plan to buy: ask it with show_options ${TIMEFRAME_OPTIONS.map((o) => `"${o}"`).join(", ")}`;
   if (!d.city) return "the delivery city: ask it in words without buttons";
+  return null;
+}
+
+/**
+ * On a voice call the name and mobile come last (no OTP): the next of them still missing, as an
+ * instruction for the model, or null when both are known.
+ */
+export function contactStep(lead: LeadState): string | null {
+  if (lead.channel !== "voice") return null;
+  if (!lead.name) return "their name: ask it in words";
+  if (!lead.mobile) return "their 10-digit mobile number so our team can call them back: ask it in words (no OTP on a call); when they say it, call save_mobile with it, then read it back to confirm";
   return null;
 }
 
@@ -281,7 +316,7 @@ export function enquirySummary(input: SaveLeadInput, name: string, mobile: strin
  * the product must be known, and every spec question of its plan asked (buttons shown) or answered.
  */
 function notComplete(lead: LeadState, src: IsqSource | null, product: string): string | null {
-  if (!product) return "the product is not known. Ask what they are looking for, then its specification questions, and call save_lead with complete set to true only after the delivery city.";
+  if (!product) return `the product is not known. Ask what they are looking for, then its specification questions, and call save_lead with complete set to true only after ${lead.channel === "voice" ? "the mobile number is saved" : "the delivery city"}.`;
   const plan = src ? currentPlan(lead, src) : null;
   const pending = pendingQuestions(lead, plan);
   if (pending.length) {
@@ -289,8 +324,9 @@ function notComplete(lead: LeadState, src: IsqSource | null, product: string): s
     const how = next.options.length ? `options: ${next.options.join(" / ")}; ask it with show_options` : "no buttons: ask it in words";
     return `still to ask: ${next.question} (${how})${rest.length ? ` and then ${rest.map((q) => q.question).join(", ")}` : ""}, then the quantity, individual or business, the time frame and the delivery city. Ask one question per message and call save_lead with complete set to true only after the delivery city.`;
   }
-  const step = closingStep(lead.details ?? {}, plan?.unit);
-  return step ? `still to ask: ${step}. Ask one question per message and call save_lead with complete set to true only after the delivery city.` : null;
+  const step = closingStep(lead.details ?? {}, plan?.unit) ?? contactStep(lead);
+  const last = lead.channel === "voice" ? "the mobile number is saved" : "the delivery city";
+  return step ? `still to ask: ${step}. Ask one question per message and call save_lead with complete set to true only after ${last}.` : null;
 }
 
 /** What to ask next in a saved enquiry, for the lead-status text (null when everything is known). */
@@ -299,7 +335,7 @@ function nextAsk(lead: LeadState, src: IsqSource | null | undefined): string | n
   if (!d.product && !lead.category && !lead.cardId) return "ask what they are looking for (the product), in words";
   const plan = src ? currentPlan(lead, src) : null;
   if (pendingQuestions(lead, plan).length) return "the next specification question in <spec_questions>";
-  return closingStep(d, plan?.unit);
+  return closingStep(d, plan?.unit) ?? contactStep(lead);
 }
 
 const SUMMARY_SHOWN =
@@ -308,6 +344,10 @@ const SUMMARY_SHOWN =
 export function describeLeadStatus(lead: LeadState, src?: IsqSource | null): string {
   const next = nextAsk(lead, src);
   const nextLine = next ? ` Next, ask ${next}.` : " Every detail is known: call save_lead with all of them and complete set to true.";
+  if (lead.channel === "voice" && lead.stage === "none") {
+    const who = lead.name ? ` The buyer's name is ${lead.name}.` : "";
+    return `Voice call: there is no login or OTP on a call. Find out what the buyer needs first; their name and mobile number come at the end.${who}${nextLine} One question per turn; call save_lead with the details as they arrive (complete set to false), and with complete set to true only after the mobile number is saved.`;
+  }
   switch (lead.stage) {
     case "none":
       return lead.name
@@ -318,7 +358,7 @@ export function describeLeadStatus(lead: LeadState, src?: IsqSource | null): str
     case "verified":
       return lead.name
         ? `Mobile ${maskMobile(lead.mobile!)} verified and the buyer's name (${lead.name}) is already known: call save_lead straight away with that name; do not ask for it.`
-        : `Mobile ${maskMobile(lead.mobile!)} verified: the buyer is logged in. In one short message, say they're verified, welcome them to our company by name and ask for their name. When they give it, call save_lead straight away.`;
+        : `Mobile ${maskMobile(lead.mobile!)} verified: the buyer is logged in. In one short message, say they're verified, welcome them to our company (say its name) and ask for their name. When they give it, call save_lead straight away.`;
     case "captured":
       if (!lead.saved) {
         return `The buyer, ${lead.name} (mobile ${maskMobile(lead.mobile!)}), is already identified by the platform that opened this chat. Never ask for contact details or an OTP. Greet them by name in a few words.${nextLine} Call save_lead (with the name ${lead.name}) as details arrive, and with complete set to true after the delivery city.`;
@@ -331,6 +371,29 @@ export function describeLeadStatus(lead: LeadState, src?: IsqSource | null): str
         ? "OTP verification is locked for this chat after too many wrong attempts. Apologise and suggest the buyer tries again later."
         : "The last OTP was entered wrongly too many times. Ask the buyer to re-enter their mobile number to get a new OTP.";
   }
+}
+
+/** The lead row from what the session holds (save_mobile saves it without a save_lead call). */
+function leadRow(session: Session, lead: LeadState, pageUrl?: string): Lead {
+  const d = lead.details ?? {};
+  return {
+    createdAt: new Date().toISOString(),
+    seller: session.seller,
+    sessionId: session.id,
+    mobile: lead.mobile ?? "",
+    name: lead.name ?? "",
+    product: d.product ?? "",
+    requirements: d.requirements ?? "",
+    quantity: d.quantity ?? "",
+    city: d.city ?? "",
+    pageUrl,
+    chatId: session.chatId,
+    buyerType: d.buyerType ?? "",
+    firm: buyerKind(d.buyerType) === "individual" ? "" : (d.firm ?? ""),
+    timeframe: d.timeframe ?? "",
+    ...(lead.buyerId ? { buyerId: lead.buyerId } : {}),
+    ...(lead.mobileUnverified ? { mobileVerified: false } : {}),
+  };
 }
 
 export function executeTool(
@@ -366,8 +429,30 @@ export function executeTool(
       return { content: r.content, isError: r.isError, ui: r.cards.length ? { cards: r.cards } : undefined };
     }
 
+    case "save_mobile": {
+      const { mobile } = parsed.data as z.infer<typeof inputSchemas.save_mobile>;
+      if (lead.channel !== "voice") return { content: "Not available in this chat: the buyer logs in with send_otp and verify_otp.", isError: true };
+      const normalized = normalizeMobile(mobile.replace(/\D+/g, " ").trim());
+      if (!normalized) return { content: "That is not a valid 10-digit Indian mobile number. Ask the buyer to say it again, slowly, digit by digit.", isError: true };
+      lead.mobile = normalized;
+      lead.mobileUnverified = true;
+      const readBack = `${normalized.slice(0, 5)} ${normalized.slice(5)}`;
+      if (lead.name) {
+        // Saved now, so the enquiry reaches the team even if the call drops before the summary.
+        lead.stage = "captured";
+        opts.saveLead({ ...leadRow(session, lead, opts.pageUrl), update: true });
+        lead.saved = true;
+      }
+      const next = nextAsk(lead, opts.isqs);
+      return {
+        content: `Mobile saved (no OTP on a call): ${readBack}. Read it back to the buyer in two groups of digits, said as words, and ask if it is right; if they correct it, call save_mobile again. Then ${next ? `ask ${next}` : lead.summarized ? "carry on" : "call save_lead with every detail and complete set to true"}.`,
+        isError: false,
+      };
+    }
+
     case "send_otp": {
       const { mobile } = parsed.data as z.infer<typeof inputSchemas.send_otp>;
+      if (lead.channel === "voice") return { content: "There is no OTP on a call: ask for the mobile number at the end and call save_mobile with it.", isError: true };
       if (lead.stage === "captured") return { content: "The enquiry is already with our team; no need to verify again.", isError: true };
       if (lead.stage === "verified") return { content: "This mobile number is already verified. Ask for the buyer's name.", isError: true };
       if (lead.otpSends >= MAX_OTP_SENDS) {
@@ -386,6 +471,7 @@ export function executeTool(
 
     case "verify_otp": {
       const { otp } = parsed.data as z.infer<typeof inputSchemas.verify_otp>;
+      if (lead.channel === "voice") return { content: "There is no OTP on a call: call save_mobile with the buyer's number.", isError: true };
       if (lead.stage !== "otp_sent") {
         return { content: `No OTP is pending. ${describeLeadStatus(lead)}`, isError: true };
       }
@@ -424,11 +510,23 @@ export function executeTool(
       const d = lead.details;
       const extra = { buyerType: d.buyerType ?? "", firm: buyerKind(d.buyerType) === "individual" ? "" : (d.firm ?? ""), timeframe: d.timeframe ?? "" };
       // Later calls may leave out what an earlier one saved: the lead row keeps the merged details.
-      Object.assign(fields, { product: d.product ?? fields.product, quantity: d.quantity ?? fields.quantity, city: d.city ?? fields.city });
+      Object.assign(fields, { product: d.product ?? fields.product, requirements: fields.requirements || (lead.channel === "voice" ? (d.requirements ?? "") : ""), quantity: d.quantity ?? fields.quantity, city: d.city ?? fields.city });
+      // On a call the enquiry is gathered before the name and mobile: kept in the session until both are in.
+      if (lead.channel === "voice" && lead.stage === "none") {
+        const given = input.name.trim();
+        if (given.length >= 2) lead.name = given;
+        if (lead.mobile && lead.name) lead.stage = "captured";
+        else {
+          const pending = input.complete ? notComplete(lead, src, fields.product) : null;
+          if (pending) return { content: `Noted for this call (the enquiry is saved once the name and mobile number are in), but it is not complete yet: ${pending}`, isError: false };
+          const next = nextAsk(lead, src);
+          return { content: `Noted for this call. ${next ? `Next, ask ${next}.` : "Call save_lead with every detail and complete set to true."} One question per turn.`, isError: false };
+        }
+      }
       const stillNeeded = input.complete ? notComplete(lead, src, fields.product) : null;
       if (lead.stage === "captured" && lead.mobile && lead.name) {
         // A chat opened with a verified buyer (bot API) is "captured" before any row exists: the sink inserts when the update finds none.
-        opts.saveLead({ createdAt: new Date().toISOString(), seller: session.seller, sessionId: session.id, mobile: lead.mobile, name: lead.name, ...fields, ...extra, ...(lead.buyerId ? { buyerId: lead.buyerId } : {}), update: true });
+        opts.saveLead({ createdAt: new Date().toISOString(), seller: session.seller, sessionId: session.id, mobile: lead.mobile, name: lead.name, ...fields, ...extra, ...(lead.buyerId ? { buyerId: lead.buyerId } : {}), ...(lead.mobileUnverified ? { mobileVerified: false } : {}), update: true });
         lead.saved = true;
         if (stillNeeded) return { content: `Enquiry updated, but it is not complete yet: ${stillNeeded}`, isError: false };
         if (!input.complete) {
