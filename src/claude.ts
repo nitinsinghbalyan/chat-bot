@@ -47,7 +47,12 @@ export interface ChatDeps {
 
 export interface TurnCallbacks {
   onText?: (text: string) => void;
+  /** The reply's buttons, as soon as show_options has run (a call reads them out at once, not after the turn). */
+  onChips?: (chips: string[]) => void;
 }
+
+/** On a call Jev may hold up the first word at most this long (mode On); in Shadow it never does. */
+export const VOICE_JEV_WAIT_MS = 800;
 
 export interface TurnResult {
   text: string;
@@ -216,10 +221,23 @@ export async function runTurn(
   const { hits, ownHits } = retrieve(session, deps.catalogue, buyerText, opts.pageEntry, trace, traceText);
   // The chat's machine category, and only its spec questions for the bot.
   const isqs = deps.isqs ?? null;
-  const decided =
-    isqs && deps.jev && !opts.pageEntry
-      ? await deps.jev.decide({ lead: session.lead, src: isqs, buyerText, hits, ownHits, lastBotText: lastBotText(session.messages), trace, compare: opts.compare, calls, picks: product })
-      : undefined;
+  let decided: Awaited<ReturnType<JevService["decide"]>>;
+  if (isqs && deps.jev && !opts.pageEntry) {
+    const jev = deps.jev;
+    const ask = (lead: Session["lead"], rec = { calls, picks: product }) => jev.decide({ lead, src: isqs, buyerText, hits, ownHits, lastBotText: lastBotText(session.messages), trace, compare: opts.compare, ...rec });
+    if (!opts.voice) decided = await ask(session.lead);
+    // A call never waits for a pick that isn't used (Shadow): it is still asked, traced and counted, on a
+    // copy of the lead; it finishes after this turn, so it stays out of the turn's own records.
+    else if (jev.mode() === "shadow") void ask(structuredClone(session.lead), { calls: [], picks: {} }).catch(() => {});
+    // Mode On: the word rules decide when Jev is slower than a caller should wait.
+    else if (jev.mode() === "on") {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<undefined>((r) => {
+        timer = setTimeout(() => r(undefined), VOICE_JEV_WAIT_MS);
+      });
+      decided = await Promise.race([ask(session.lead), late]).finally(() => clearTimeout(timer));
+    }
+  }
   if (isqs) updateCategory(session.lead, isqs, { buyerText, page: opts.pageEntry, hits, ownHits, decided });
   const plan = () => (isqs ? currentPlan(session.lead, isqs) : null);
   const turnPlan = plan();
@@ -371,6 +389,7 @@ export async function runTurn(
         if (r.ui?.chips) {
           chips = r.ui.chips;
           markAsked(session.lead, plan(), r.ui.chips);
+          if (!r.isError) cb.onChips?.(r.ui.chips);
         }
         if (r.ui?.summary) summary = r.ui.summary;
         // save_mobile on a call: the reply may read the buyer's own number back.
@@ -393,6 +412,10 @@ export async function runTurn(
       // another Claude call, so the chips show straight away. The tool results stay in history and
       // the buyer's next message joins them (see withBuyerTurn).
       if (shown.trim() && toolUses.every((tu) => tu.name === "show_options") && results.every((r) => !r.is_error)) break;
+      // On a call the buttons are read out as soon as show_options runs, so a question spoken with its
+      // buttons ends the turn even when other tools ran beside it (save_lead, share_media): another model
+      // call would only hold up the buyer's next answer. A summary turn still gets its closing words.
+      if (opts.voice && shown.trim() && toolUses.some((tu) => tu.name === "show_options") && results.every((r) => !r.is_error) && !summary) break;
     }
   } catch (err) {
     logApiError(err);

@@ -751,12 +751,22 @@
       document.head.appendChild(s);
     });
   }
-  /** Why a call ended when the buyer didn't end it, so the server log shows it. */
+  /**
+   * The call ended: why (when the buyer didn't end it), and its ElevenLabs conversation id, so the
+   * server logs ElevenLabs' timings for each turn. Once per call.
+   */
   function reportEnd(me, d) {
+    if (me.reported) return;
+    me.reported = true;
+    d = d || {};
+    var conv = "";
+    try {
+      conv = (me.conv && me.conv.getId && me.conv.getId()) || "";
+    } catch (e) {}
     fetch(API + "/api/voice/" + encodeURIComponent(me.slug) + "/ended", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionId: me.id, reason: d.reason, message: d.message || "", closeCode: d.closeCode || 0, closeReason: d.closeReason || "", context: (d.context && (d.context.reason || d.context.type)) || "" }),
+      body: JSON.stringify({ sessionId: me.id, conversationId: conv, reason: d.reason || "user", message: d.message || "", closeCode: d.closeCode || 0, closeReason: d.closeReason || "", context: (d.context && (d.context.reason || d.context.type)) || "" }),
       keepalive: true,
     }).catch(function () {});
   }
@@ -764,7 +774,7 @@
   /** Starts a voice call in this chat: the same session, so the bot carries on from what was typed. */
   function startCall() {
     if (call || sending || !current || !state || !voiceOn[current]) return;
-    var me = { slug: current, id: null, conv: null, lastTurn: -1, pending: null, skipAgentUntil: 0, poll: null, muted: false, ended: false };
+    var me = { slug: current, id: null, conv: null, lastTurn: -1, lastSeq: -1, pending: null, skipAgentUntil: 0, poll: null, muted: false, ended: false };
     call = me;
     openPanel();
     newBtn.disabled = true;
@@ -805,16 +815,14 @@
               setCallUi("On the call · listening", true);
               setStage("listening");
               startClock();
-              me.poll = setInterval(function () {
-                refreshCall(me);
-              }, 1200);
+              pollCall(me);
             },
             onDisconnect: function (d) {
               if (d && d.reason !== "user") {
                 var why = d.message || d.closeReason || (d.context && d.context.reason) || "";
                 if (why && !me.ended) addNote("The call ended: " + why);
-                reportEnd(me, d);
               }
+              reportEnd(me, d);
               callEnded(me);
             },
             onError: function (msg) {
@@ -954,54 +962,61 @@
     stageCap.textContent = capTail(text);
   }
   /**
-   * The agent's caption. Audio chunks come with each character's time inside the chunk
-   * (onAudioAlignmentPlayback); they play one after another, so each chunk is queued after the
-   * previous one ends (timings never overlap). Words show whole, and the clean text of the reply
-   * (the transcript line, then the written reply) is what's shown, up to what has been spoken.
+   * The agent's caption: exactly the words being spoken, as they are spoken.
+   * Audio chunks come with each character's time inside the chunk (onAudioAlignmentPlayback); they play
+   * one after another, so each chunk is queued after the previous one ends (timings never overlap).
+   * What has been spoken is counted in whole words, and those words are shown from the agent's own
+   * message (what the call says, filler and options included) once it arrives, else from the audio's
+   * characters. The written reply (with digits, without the options) goes to the chat thread, never here.
    */
   function newTimeline() {
     return { text: "", times: [], end: 0 };
   }
   stage.al = newTimeline();
-  stage.clean = "";
+  stage.said = "";
   /** A new agent reply starts: its words appear as they are spoken. */
   function captionAgentStart() {
-    // The reply's text can arrive just before its audio starts: keep it.
-    var keep = stage.clean && Date.now() - stage.capStartedAt < 2500;
+    // The reply's message can arrive just before its audio starts: keep it.
+    var keep = stage.said && Date.now() - stage.capStartedAt < 2500;
     clearCaption();
-    stage.al = newTimeline();
-    stage.aligned = false;
-    if (!keep) stage.clean = "";
+    if (!keep) stage.said = "";
     stageCap.className = "vcap";
     stageCap.textContent = "";
     if (keep) startPaced();
   }
-  /** Words of `text` that end within the first `chars` characters (whole words only). */
-  function wordsUpTo(text, chars) {
-    if (chars >= text.length) return text;
-    var cut = text.slice(0, chars);
-    // The next character starts a new word: the last word is whole.
-    if (/\s/.test(text.charAt(chars))) return cut;
-    var sp = cut.search(/\s\S*$/);
-    return sp < 0 ? "" : cut.slice(0, sp);
+  function wordList(text) {
+    return String(text || "").split(/\s+/).filter(Boolean);
+  }
+  /** How many whole words of the audio's text have finished playing by `now`. */
+  function wordsSpoken(al, now) {
+    var n = 0;
+    while (n < al.times.length && al.times[n] <= now) n++;
+    var played = al.text.slice(0, n);
+    var words = wordList(played).length;
+    // The last word counts once the character after it (a space) has played, or the audio is over.
+    if (words && n < al.text.length && !/\s/.test(al.text.charAt(n)) && !/\s$/.test(played)) words--;
+    if (n >= al.text.length && now < al.end && !/\s$/.test(played) && words) words--;
+    return words;
   }
   function renderAligned() {
     var al = stage.al;
     var now = Date.now();
-    var n = 0;
-    while (n < al.times.length && al.times[n] <= now) n++;
-    var text = stage.clean || al.text;
-    var shown = n >= al.text.length && now >= al.end ? text : wordsUpTo(text, n);
-    stageCap.textContent = capTail(shown.trim());
+    var said = wordList(stage.said);
+    var heard = wordList(al.text);
+    var src = said.length >= heard.length ? said : heard;
+    // Between chunks (the filler, then the reply) everything queued so far has played; the full
+    // message shows only when the reply is over (captionFinish).
+    var k = now >= al.end ? heard.length : wordsSpoken(al, now);
+    stageCap.textContent = capTail(src.slice(0, k).join(" "));
     if (now >= al.end + 400 && stage.capTimer) {
       clearInterval(stage.capTimer);
       stage.capTimer = 0;
     }
   }
-  /** Without audio timings: the clean text at a speaking pace (about three words a second). */
+  /** Without audio timings: the agent's message at a speaking pace (about three words a second). */
   function startPaced() {
     clearInterval(stage.capTimer);
-    var words = stage.clean.split(/\s+/).filter(Boolean);
+    var words = wordList(stage.said);
     var n = 0;
     stage.capWords = words;
     var tick = function () {
@@ -1016,11 +1031,11 @@
     tick();
     stage.capTimer = setInterval(tick, 320);
   }
-  /** The agent's reply text (onMessage, or the written reply): the clean words to show. */
+  /** The agent's message (onMessage): the words the call speaks for this reply. */
   function captionAgent(text) {
     text = String(text || "").trim();
     if (!text) return;
-    stage.clean = text;
+    stage.said = text;
     stage.capStartedAt = Date.now();
     stageCap.className = "vcap";
     if (stage.aligned) return renderAligned();
@@ -1051,12 +1066,12 @@
     if (!stage.capTimer) stage.capTimer = setInterval(renderAligned, 80);
     renderAligned();
   }
-  /** The reply finished or was cut off: its whole clean text. */
+  /** The reply finished or was cut off: what it said in full. */
   function captionFinish() {
     clearInterval(stage.capTimer);
     stage.capTimer = 0;
-    var text = stage.clean || (stage.capWords ? stage.capWords.join(" ") : "") || stage.al.text;
-    if (text) stageCap.textContent = capTail(text.trim());
+    var text = stage.said || (stage.capWords ? stage.capWords.join(" ") : "") || stage.al.text;
+    if (text) stageCap.textContent = capTail(wordList(text).join(" "));
     stage.capWords = null;
   }
   /** This turn's buttons (tap to answer) and what landed in the chat (cards, summary): a tap opens it there. */
@@ -1111,6 +1126,7 @@
     state.history.push(spoken ? { who: "me", text: text, voice: true } : { who: "me", text: text });
     me.pending = null;
     me.skipAgentUntil = 0;
+    me.turnAnswered = true;
     // The last few things the buyer said, for telling a late turn's buttons from the current ones.
     me.heardLog = (me.heardLog || []).concat(wordsOf(text)).slice(-6);
     persist();
@@ -1150,24 +1166,72 @@
     me.pending = { el: el, entry: entry };
     persist();
   }
+  /** A turn's details from the server, if newer than what the page has. */
+  function applyUi(me, ui) {
+    if (!ui || current !== me.slug) return;
+    var seq = typeof ui.seq === "number" ? ui.seq : ui.turn * 2 + 1;
+    if (seq <= me.lastSeq) return;
+    var update = ui.turn === me.lastTurn;
+    me.lastSeq = seq;
+    me.lastTurn = ui.turn;
+    showTurn(me, ui, update);
+  }
+  function uiUrl(me) {
+    return API + "/api/voice/" + encodeURIComponent(me.slug) + "/ui?sessionId=" + encodeURIComponent(me.id);
+  }
   /** The latest turn's written reply, buttons, cards and summary (the server keeps them for the call). */
   function refreshCall(me) {
     if (!me.id) return;
-    fetch(API + "/api/voice/" + encodeURIComponent(me.slug) + "/ui?sessionId=" + encodeURIComponent(me.id))
+    fetch(uiUrl(me))
       .then(function (r) {
         return r.ok ? r.json() : null;
       })
       .then(function (j) {
-        if (!j || !j.ui || j.ui.turn <= me.lastTurn || current !== me.slug) return;
-        me.lastTurn = j.ui.turn;
-        showTurn(me, j.ui);
+        applyUi(me, j && j.ui);
       })
       .catch(function () {});
   }
-  function showTurn(me, ui) {
+  /**
+   * During the call: asks for anything newer than what the page has; the server answers the moment a
+   * turn's buttons are spoken (or after 15 s with nothing), and the page asks again straight away.
+   */
+  function pollCall(me) {
+    if (me.ended || !me.id || me.polling) return;
+    me.polling = true;
+    var waits = false;
+    fetch(uiUrl(me) + "&after=" + me.lastSeq)
+      .then(function (r) {
+        return r.ok ? r.json() : null;
+      })
+      .then(function (j) {
+        waits = !!(j && j.longPoll);
+        if (!me.ended) applyUi(me, j && j.ui);
+      })
+      .catch(function () {})
+      .then(function () {
+        me.polling = false;
+        // A server that doesn't wait (an older one, or an error): every 1.2 s, as before.
+        if (!me.ended) me.poll = setTimeout(function () {
+          pollCall(me);
+        }, waits ? 0 : 1200);
+      });
+  }
+  /**
+   * A turn's details: first while it runs (its reply so far and buttons, the moment they are spoken),
+   * then complete (`update`: the same turn again, with its cards and summary).
+   */
+  function showTurn(me, ui, update) {
     var entry;
-    if (me.pending) {
+    if (update && me.turnEntry) {
+      entry = me.turnEntry;
+      if (ui.reply && ui.reply !== entry.text) {
+        if (me.turnEl) me.turnEl.innerHTML = linkify(ui.reply);
+        else me.turnEl = addMsg("bot", ui.reply);
+        entry.text = ui.reply;
+      }
+    } else if (me.pending) {
       entry = me.pending.entry;
+      me.turnEl = me.pending.el;
       if (ui.reply) {
         me.pending.el.innerHTML = linkify(ui.reply);
         entry.text = ui.reply;
@@ -1175,18 +1239,13 @@
       me.pending = null;
     } else {
       entry = { who: "bot", text: ui.reply || "", voice: true };
-      if (entry.text) addMsg("bot", entry.text);
+      me.turnEl = entry.text ? addMsg("bot", entry.text) : null;
       state.history.push(entry);
       me.skipAgentUntil = Date.now() + 10000;
     }
-    // The voice screen's caption: the reply as written replaces the words as heard.
-    if (call === me && ui.reply) {
-      if (stage.mode === "speaking") {
-        stage.clean = ui.reply;
-        if (stage.aligned) renderAligned();
-      } else if (stageCap.className === "vcap" && stage.mode !== "thinking") stageCap.textContent = capTail(ui.reply);
-    }
-    retireChips("", null);
+    if (!update) me.turnAnswered = false;
+    me.turnEntry = entry;
+    // The caption is what the call says (captionAgent); the written reply only goes to the thread.
     var where = {};
     if (ui.cards && ui.cards.length) {
       entry.cards = ui.cards;
@@ -1212,13 +1271,19 @@
       });
       stale = earlier && said.slice(-latest.length) !== latest;
     }
-    if (stale) ui = Object.assign({}, ui, { chips: [] });
-    stagePills(ui, where);
+    // Answered (spoken, tapped or typed) since this turn's buttons first showed: not offered again.
+    if (stale || (update && me.turnAnswered)) ui = Object.assign({}, ui, { chips: [] });
     var chips = ui.chips && ui.chips.length ? ui.chips : null;
-    if (chips) {
-      entry.chips = chips;
-      addChips(chips, { live: true });
+    var key = chips ? chips.join("\n") : "";
+    // The complete turn usually has the buttons already shown: keep them (a tap may be on its way).
+    var sameChips = update && key === (me.turnChips || "");
+    if (!sameChips || where.cards || where.summary) stagePills(ui, where);
+    if (!sameChips) {
+      retireChips("", null);
+      if (chips) addChips(chips, { live: true });
     }
+    me.turnChips = key;
+    entry.chips = chips || undefined;
     state.chips = chips;
     state.askFor = ui.askFor || null;
     persist();
@@ -1226,13 +1291,16 @@
   function endCall() {
     var me = call;
     if (!me) return;
-    if (me.conv) me.conv.endSession().catch(function () {});
+    if (me.conv) {
+      reportEnd(me, { reason: "user" });
+      me.conv.endSession().catch(function () {});
+    }
     callEnded(me);
   }
   function callEnded(me) {
     if (me.ended) return;
     me.ended = true;
-    if (me.poll) clearInterval(me.poll);
+    if (me.poll) clearTimeout(me.poll);
     if (call === me) call = null;
     clearInterval(stage.clock);
     clearCaption();

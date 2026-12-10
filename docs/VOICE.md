@@ -13,11 +13,12 @@ Code: `src/voice.ts` (endpoints), `public/widget.js` (the mic button, call bar a
    - The buyer's newest words become one bot turn in the chat's session, with the call rules on (`prompts/voice.md`). The channel is set per turn: typed messages after the call follow the chat's rules again. A mobile typed in the chat but not yet verified with the OTP is dropped on the call (there's no OTP on a call): the call asks for it again, first.
    - The reply streams back as SSE `data: {...}` chunks, ending with `data: [DONE]`.
    - If the first words take more than 0.9 s, a short filler ("Okay... ") is spoken first.
+   - The buttons are read out the moment `show_options` runs ("You can say NC or CNC."), not after the turn's last model call, and a question spoken with its buttons ends the turn even when `save_lead` or `share_media` ran beside it (Dec 10).
    - If ElevenLabs asks again for words already answered, the same reply is replayed and nothing runs twice.
    - A silent turn written as "..." (no letters or digits) is no answer: the server treats it as a silence, and the widget keeps the buttons.
    - Buttons stay until the buyer answers: they go when the buyer speaks, taps or types; a silence, the bot's nudge or a transcript echo of a tapped button never removes them. When the bot answers a side question and asks the same question again without buttons, the last buttons are kept (`carriedChips`). A turn's buttons that arrive after the buyer has already spoken again aren't shown (the turn says which words it answered, `ui.heard`).
    - If ElevenLabs asks with no new words from the buyer (they went quiet, a timeout, an interruption), the server never greets again mid-call: it says "I'm still here." / "Ji, boliye." and repeats the last open question. Only a request with no words from anyone yet is the opening (when the agent has no First message).
-4. **In the chat thread**, the widget adds the buyer's words (tagged **Voice**) and the bot's reply as they are spoken (from the SDK's transcript), then, from `GET /api/voice/<slug>/ui`, swaps in the reply as written and adds that turn's reply buttons, product, photo, video and brochure cards and the summary card. The buttons are also read out ("You can say NC or CNC."). A tapped button or a typed message is sent through the call as the buyer's answer. While the call is on, a green call bar (Mute, End call) replaces the notice under the header, and the round button beside the message box ends the call.
+4. **In the chat thread**, the widget adds the buyer's words (tagged **Voice**) and the bot's reply as they are spoken (from the SDK's transcript), then, from `GET /api/voice/<slug>/ui`, swaps in the reply as written and adds that turn's reply buttons, product, photo, video and brochure cards and the summary card. The page asks with `after=<seq>` and the server answers the moment there is something newer (a long-poll, up to 15 s): first when the buttons are spoken (`partial`, the reply so far and the buttons), then the complete turn (cards, summary). Each update has a growing `seq` (turn × 2, + 1 when complete); the complete one never repeats buttons already shown or brings back buttons the buyer has answered since. The buttons are also read out ("You can say NC or CNC."). A tapped button or a typed message is sent through the call as the buyer's answer. While the call is on, a green call bar (Mute, End call) replaces the notice under the header, and the round button beside the message box ends the call.
    - Media: when the buyer asks to see photos, a video or a brochure, the bot calls `share_media` as in chat and says it has shared them in the chat; it never reads out a link.
 5. **The voice screen** (Dec 10) opens over the chat when the call starts: on desktop it fills the chat panel, on a phone the whole screen. It holds:
    - the seller's name, a call timer and a chevron that shows the chat;
@@ -25,10 +26,22 @@ Code: `src/voice.ts` (endpoints), `public/widget.js` (the mic button, call bar a
    - one status word (Connecting…, Listening, Thinking…, Speaking, Muted) and a live caption: the buyer's last words in grey, then the agent's words as they are spoken (`onAudioAlignmentPlayback`, else a paced reveal of the transcript);
    - that turn's reply buttons as tappable pills (a tap is the buyer's answer, as in the chat), and one pill for cards or the summary ("2 items shared · View") that opens the chat at them;
    - Mute, End and Chat buttons; Chat gets a dot when something new landed in the thread.
-   Captions: audio chunks are queued one after another (never overlapping), words show whole, and the text shown is the reply's clean text (the transcript line, then the reply as written).
+   Captions show exactly what is being said, as it is said: audio chunks are queued one after another (never overlapping), what has played is counted in whole words, and those words come from the agent's own message (the filler, a number read as words and the options included), else from the audio's characters. The reply as written (digits, no options) goes to the chat thread only, never into the caption: putting it there made the caption run ahead, lag or cut words (Dec 10).
    The chat thread keeps filling behind the screen all the time. Chat, the chevron or `Esc` show it; the **Voice** button on the green call bar goes back. Ending the call closes the screen and the thread says "Call ended". With reduced motion the orb doesn't move.
 
 Every call is in `/admin/chats` under **Voice call**, and in Langfuse with the tag `voice`.
+
+## Speed (Dec 10)
+
+Once the agent really used this bot (before that, ElevenLabs' own LLM had been answering), each turn goes ElevenLabs → this server → Haiku → back, so every delay the server adds is heard. What the server does about it:
+- **Jev never holds up a call**: in Shadow it is asked in the background (traced and counted, not waited for); in On it gets at most 0.8 s, then the word rules decide. Chats are unchanged.
+- **Buttons are read out and sent to the page as soon as `show_options` runs** (above).
+- **A request ElevenLabs dropped while it waited** for the turn before it (the buyer kept talking, a speculative turn) is skipped (`[voice] <slug>: skipped a request ElevenLabs dropped…`); its words come again in the next request.
+- **Every turn logs where its time went** (no buyer words): `[voice] timing <slug> turn 6: queued 0.0s · jev not waited for · haiku r1 first token 0.8s of 1.3s · first words 0.9s · options 1.3s · screen 1.3s · done 1.3s`.
+- **Every call logs ElevenLabs' own timings**: when a call ends the page sends its conversation id to `POST /api/voice/<slug>/ended`; about 20 s later the server reads `GET /v1/convai/conversations/{id}` and logs each per-turn metric's median and max (`[voice] call metrics <slug>: convai_llm_service_ttfb median … · …`): speech-to-text, this server's first byte, the voice's first byte.
+- **The Agent check flags settings that slow every turn** ("Speed" lines): speculative turn on, turn eagerness Patient, a voice model other than Flash/Turbo (Flash v2.5 speaks Hindi and English), and ElevenLabs' own soft-timeout filler under 2 s (it talks over the bot's "Ji..."). **Set up the agent for me** also turns speculative turn off; it never changes the voice or its model.
+
+Measured locally with a fake model timed like Haiku on a call (first token 0.8 s, Jev 0.6 s in Shadow): first real words 1.5 s → 0.8 s, buttons read out 2.6 s → 1.35 s, buttons on screen 3.1 s → 1.35 s, a turn after a dropped request 4.0 s → 1.6 s.
 
 ## Rules on a call (decided Dec 9; call order Dec 10)
 
@@ -107,7 +120,7 @@ The buyer is scripted (no Anthropic key needed) and answers the bot's last quest
 
 **Agent check** (Voice card, Dec 10). With an agent id saved, the seller's page reads the agent from ElevenLabs (cached 5 minutes, **Check again** to refresh) and lists each setting ✓/✗:
 - **Not this bot** (calls don't run this bot at all): the LLM isn't Custom LLM; its URL points at another seller or another server (e.g. the old Render host after a move); it has no API key; the system prompt has no `Call id: {{session_id}}` line. An agent left like this answers with its own template prompt (e.g. "are you the owner or the decision maker?"), and none of the flow, knowledge base or price rules apply.
-- **Tidy up** (the bot answers, but): the backup LLM is on (if this server is slow or down, ElevenLabs' own LLM answers with the agent's prompt), the system prompt is a long template, or the First message isn't ours.
+- **Tidy up** (the bot answers, but): the backup LLM is on (if this server is slow or down, ElevenLabs' own LLM answers with the agent's prompt), the system prompt is a long template, the First message isn't ours, or a **Speed** setting slows every turn (see Speed above).
 
 Each call start also checks the agent (without delaying the call) and logs `[voice] agent … is not using this bot's Custom LLM`; `/health` lists such sellers under `voice.notUsingBot`.
 
