@@ -475,6 +475,10 @@ function returningLine(lead: LeadState): string {
 
 const SUMMARY_SHOWN =
   "The buyer now sees a summary card with all these details. In one short sentence, say our team will contact them and ask if anything needs changing, then call show_options with \"All correct\" and \"Change a detail\". Do not repeat the details or promise a time.";
+/** On a call the summary is also heard: read back in one sentence. */
+const SUMMARY_SPOKEN =
+  "The summary card is shown beside the call, but the caller listens: in one sentence, read back the product, its key specification, the quantity and the delivery city (e.g. \"So that's two automatic CNC press brakes, 3 metre, for Pune.\"), then ask if it's all correct, and call show_options with \"All correct\" and \"Change a detail\". Don't read the mobile number or promise a time.";
+const summaryShown = (lead: LeadState) => (lead.channel === "voice" ? SUMMARY_SPOKEN : SUMMARY_SHOWN);
 
 export function describeLeadStatus(lead: LeadState, src?: IsqSource | null): string {
   const next = nextAsk(lead, src);
@@ -696,7 +700,7 @@ export function executeTool(
           return { content: `Enquiry updated. ${next ? `Next, ask ${next}.` : "Every detail is known: call save_lead with all of them and complete set to true."}`, isError: false };
         }
         lead.summarized = true;
-        return { content: `Enquiry updated. ${SUMMARY_SHOWN}`, isError: false, ui: { summary: enquirySummary(input, lead.name, lead.mobile, d) } };
+        return { content: `Enquiry updated. ${summaryShown(lead)}`, isError: false, ui: { summary: enquirySummary(input, lead.name, lead.mobile, d) } };
       }
       if (lead.stage !== "verified" || !lead.mobile) {
         return { content: `Cannot save yet: the mobile number must be verified with an OTP first. ${describeLeadStatus(lead)}`, isError: true };
@@ -711,7 +715,7 @@ export function executeTool(
       if (stillNeeded) return { content: `Enquiry saved, but it is not complete yet. Thank the buyer in a few words; ${stillNeeded}`, isError: false };
       if (input.complete) {
         lead.summarized = true;
-        return { content: `Enquiry saved. ${SUMMARY_SHOWN}`, isError: false, ui: { summary: enquirySummary(input, name, lead.mobile, d) } };
+        return { content: `Enquiry saved. ${summaryShown(lead)}`, isError: false, ui: { summary: enquirySummary(input, name, lead.mobile, d) } };
       }
       const next = nextAsk(lead, src);
       return {

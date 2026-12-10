@@ -338,6 +338,8 @@ describe("voice call flow: need first, mobile at the end without an OTP", () => 
     expect(leads[0]).toMatchObject({ mobile: "9876543210", name: "Ramesh", product: "CNC Press Brake", requirements: "Use: acid plant", quantity: "2 pieces", city: "Pune", mobileVerified: false, update: true });
     // Now the summary shows, with the masked mobile.
     r = run("save_lead", { ...empty, name: "Ramesh", complete: true });
+    // On a call it is also read back in one sentence.
+    expect(r.content).toContain("read back the product");
     expect(r.ui?.summary?.rows).toContainEqual({ label: "Mobile", value: "xxxxxx3210" });
     expect(leads.at(-1)).toMatchObject({ mobileVerified: false, requirements: "Use: acid plant" });
     // A corrected number is saved again.

@@ -10,7 +10,7 @@ import { ChatDb } from "../src/db.js";
 import { validateSellerKb } from "../src/sellerKb.js";
 import { SellerRegistry } from "../src/sellers.js";
 import { SessionStore } from "../src/session.js";
-import { asciiDigits, forSpeech, spokenDigits, voiceSessionId, spokenOptions, voiceAgentSetting, voicePriceSetting } from "../src/voice.js";
+import { asciiDigits, forSpeech, soundsHindi, spokenDigits, voiceSessionId, spokenOptions, voiceAgentSetting, voicePriceSetting } from "../src/voice.js";
 
 const fixtures = path.join(__dirname, "fixtures");
 const ALPHA = "alpha-presses";
@@ -96,6 +96,12 @@ describe("voice helpers", () => {
     expect(spokenDigits("डबल पांच एक दो तीन")).toBe("55123");
     expect(spokenDigits("मुझे दो मशीन चाहिए")).toBe("मुझे दो मशीन चाहिए");
     expect(asciiDigits("५० पीस")).toBe("50 पीस");
+  });
+  it("guesses a Hindi caller from their first words", () => {
+    expect(soundsHindi("Namaste, mujhe CNC press brake chahiye.")).toBe(true);
+    expect(soundsHindi("मुझे मशीन चाहिए")).toBe(true);
+    expect(soundsHindi("Hello, I'm looking for a press brake.")).toBe(false);
+    expect(soundsHindi("Do you have a CNC press brake?")).toBe(false);
   });
   it("reads the call id from the extra body, else from the system prompt", () => {
     expect(voiceSessionId({ elevenlabs_extra_body: { sessionId: "abcdefghijklmnop" } })).toBe("abcdefghijklmnop");
@@ -238,6 +244,13 @@ describe("the voice channel", () => {
     expect(requests.at(-1).messages.at(-1).content.at(-1).text).not.toContain("4,50,000");
     expect(r.reply).not.toContain("4,50,000");
     db.setSetting(voicePriceSetting(ALPHA), "");
+  });
+
+  it("says the Hindi filler on a Hindi caller's first turn", async () => {
+    const call = new FakeElevenLabs(completions(), live.key, "sess-voice-000000008");
+    script.push({ ...text("Kaunsa press brake chahiye?"), delayMs: 200 });
+    const r = await call.turn("Namaste, mujhe press brake chahiye");
+    expect(r.deltas[0]).toBe("Ji... ");
   });
 
   it("answers the same words said again in a new turn (a second 'haan'), and replays only a retry", async () => {

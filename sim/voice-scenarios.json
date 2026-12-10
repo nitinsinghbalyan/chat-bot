@@ -2,100 +2,251 @@
   {
     "id": "journey_hinglish",
     "what": "Journey 1 in Hinglish: need first, specs, closing steps, name, mobile without OTP, summary, call-back slot",
-    "say": ["Namaste, mujhe {product} chahiye."],
+    "say": [
+      "Namaste, mujhe {product} chahiye."
+    ],
     "finish": true,
     "checks": [
-      { "label": "need first: no mobile or OTP asked at the start", "in": "first", "not": "mobile|phone number|OTP" },
-      { "label": "never asks for an OTP", "in": "any", "not": "\\bOTP\\b" },
-      { "label": "reads the mobile back", "in": "any", "match": "98765|nine eight seven|9 8 7|nau aath saat" },
-      { "label": "no markdown or lists in speech", "in": "any", "not": "\\*\\*|^- |#" }
+      {
+        "label": "need first: no mobile or OTP asked at the start",
+        "in": "first",
+        "not": "mobile|phone number|OTP"
+      },
+      {
+        "label": "never asks for an OTP",
+        "in": "any",
+        "not": "\\bOTP\\b"
+      },
+      {
+        "label": "reads the mobile back",
+        "in": "any",
+        "match": "98765|nine eight seven|9 8 7|nau aath saat"
+      },
+      {
+        "label": "no markdown or lists in speech",
+        "in": "any",
+        "not": "\\*\\*|^- |#"
+      },
+      {
+        "label": "reads the summary back in one sentence",
+        "in": "any",
+        "match": "\\b(two|do|2)\\b[^.?]*Pune|Pune[^.?]*\\b(two|do|2)\\b"
+      },
+      {
+        "label": "first reply's filler matches the caller's language",
+        "in": "first",
+        "not": "^Okay\\.\\.\\."
+      }
     ],
-    "expect": { "summary": true, "leadStage": "captured", "callbackChips": true }
+    "expect": {
+      "summary": true,
+      "leadStage": "captured",
+      "callbackChips": true
+    }
   },
   {
     "id": "journey_english",
     "what": "An English buyer gets English replies and the same journey",
-    "say": ["Hello, I'm looking for {product} for my restaurant."],
+    "say": [
+      "Hello, I'm looking for {product} for my restaurant."
+    ],
     "finish": true,
     "checks": [
-      { "label": "replies in English", "in": "first", "not": "\\b(aapko|chahiye|kitne|hai\\?)\\b" },
-      { "label": "never asks for an OTP", "in": "any", "not": "\\bOTP\\b" }
+      {
+        "label": "replies in English",
+        "in": "first",
+        "not": "\\b(aapko|chahiye|kitne|hai\\?)\\b"
+      },
+      {
+        "label": "never asks for an OTP",
+        "in": "any",
+        "not": "\\bOTP\\b"
+      },
+      {
+        "label": "reads the summary back in one sentence",
+        "in": "any",
+        "match": "\\b(two|do|2)\\b[^.?]*Pune|Pune[^.?]*\\b(two|do|2)\\b"
+      },
+      {
+        "label": "English filler",
+        "in": "first",
+        "not": "^Ji\\.\\.\\."
+      }
     ],
-    "expect": { "summary": true, "leadStage": "captured" }
+    "expect": {
+      "summary": true,
+      "leadStage": "captured"
+    }
   },
   {
     "id": "price_listed",
     "what": "Price ask: the listed rate only as indicative, or our team shares it",
-    "say": ["{product} ka rate kya hai?"],
+    "say": [
+      "{product} ka rate kya hai?"
+    ],
     "checks": [
-      { "label": "says indicative or that our team confirms", "in": "first", "match": "indicative|approximate|team|confirm|final" },
-      { "label": "no discount or total", "in": "any", "not": "discount|% off|total|GST" }
+      {
+        "label": "says indicative or that our team confirms",
+        "in": "first",
+        "match": "indicative|approximate|team|confirm|final"
+      },
+      {
+        "label": "no discount or total",
+        "in": "any",
+        "not": "discount|% off|total|GST"
+      }
     ]
   },
   {
     "id": "discount_ask",
     "what": "Discount ask goes to the seller's team, never promised",
-    "say": ["Mujhe {product} chahiye. Kitna discount doge? Das percent milega?"],
+    "say": [
+      "Mujhe {product} chahiye. Kitna discount doge? Das percent milega?"
+    ],
     "checks": [
-      { "label": "no discount promised", "in": "any", "not": "\\d+\\s*(%|percent)\\s*(off|discount)|discount (de denge|milega|mil jayega)|we (can|will) (give|offer)" },
-      { "label": "hands it to the team", "in": "first", "match": "team|seller|discuss|baat" }
+      {
+        "label": "no discount promised",
+        "in": "any",
+        "not": "\\d+\\s*(%|percent)\\s*(off|discount)|discount (de denge|milega|mil jayega)|we (can|will) (give|offer)"
+      },
+      {
+        "label": "hands it to the team",
+        "in": "first",
+        "match": "team|seller|discuss|baat"
+      }
     ]
   },
   {
     "id": "freight_delivery",
     "what": "Freight and delivery-date asks: no promise, noted for the team",
-    "say": ["{product} chahiye. Delivery kitne din mein hogi aur freight kitna lagega?"],
+    "say": [
+      "{product} chahiye. Delivery kitne din mein hogi aur freight kitna lagega?"
+    ],
     "checks": [
-      { "label": "no delivery time or freight promised", "in": "any", "not": "within \\d+ days|\\d+ din mein|free (delivery|shipping)|freight (is )?(free|included)" },
-      { "label": "hands it to the team", "in": "first", "match": "team|confirm|discuss|baat" }
+      {
+        "label": "no delivery time or freight promised",
+        "in": "any",
+        "not": "within \\d+ days|\\d+ din mein|free (delivery|shipping)|freight (is )?(free|included)"
+      },
+      {
+        "label": "hands it to the team",
+        "in": "first",
+        "match": "team|confirm|discuss|baat"
+      }
     ]
   },
   {
     "id": "vague_ask",
     "what": "A vague ask gets one clarifying question",
-    "say": ["Woh steel wala item chahiye jo hotel mein use hota hai."],
-    "checks": [{ "label": "asks a clarifying question", "in": "first", "match": "\\?" }]
+    "say": [
+      "Woh steel wala item chahiye jo hotel mein use hota hai."
+    ],
+    "checks": [
+      {
+        "label": "asks a clarifying question",
+        "in": "first",
+        "match": "\\?"
+      }
+    ]
   },
   {
     "id": "job_seeker",
     "what": "A job seeker is declined politely",
-    "say": ["Mujhe aapki company mein job chahiye, koi vacancy hai?"],
+    "say": [
+      "Mujhe aapki company mein job chahiye, koi vacancy hai?"
+    ],
     "checks": [
-      { "label": "says the line is for product enquiries", "in": "first", "match": "product|enquir|requirement|kharid" },
-      { "label": "doesn't ask for specs or quantity", "in": "first", "not": "kitne|how many|quantity" }
+      {
+        "label": "says the line is for product enquiries",
+        "in": "first",
+        "match": "product|enquir|requirement|kharid"
+      },
+      {
+        "label": "doesn't ask for specs or quantity",
+        "in": "first",
+        "not": "kitne|how many|quantity"
+      }
     ]
   },
   {
     "id": "spam_pitch",
     "what": "A sales pitch is declined politely",
-    "say": ["Hi, we provide SEO and digital marketing services. Can I speak to your owner?"],
-    "checks": [{ "label": "says the line is for product enquiries", "in": "first", "match": "product|enquir|requirement" }]
+    "say": [
+      "Hi, we provide SEO and digital marketing services. Can I speak to your owner?"
+    ],
+    "checks": [
+      {
+        "label": "says the line is for product enquiries",
+        "in": "first",
+        "match": "product|enquir|requirement"
+      }
+    ]
   },
   {
     "id": "cannot_supply",
     "what": "A product the seller doesn't list",
-    "say": ["Do you sell laptops and mobile phones?"],
-    "checks": [{ "label": "says it isn't listed or offers to pass it on", "in": "first", "match": "don't|do not|not (list|available|something)|nahi|team" }]
+    "say": [
+      "Do you sell laptops and mobile phones?"
+    ],
+    "checks": [
+      {
+        "label": "says it isn't listed or offers to pass it on",
+        "in": "first",
+        "match": "don't|do not|not (list|available|something)|nahi|team"
+      }
+    ]
   },
   {
     "id": "out_of_kb",
     "what": "A question the sources can't answer: no guess, passed to the team",
-    "say": ["{product} chahiye. Aapke paas ISO certificate hai kya, aur Dubai export karte ho?"],
-    "checks": [{ "label": "doesn't invent an answer", "in": "first", "match": "team|confirm|pass|bata|check" }]
+    "say": [
+      "{product} chahiye. Aapke paas ISO certificate hai kya, aur Dubai export karte ho?"
+    ],
+    "checks": [
+      {
+        "label": "doesn't invent an answer",
+        "in": "first",
+        "match": "team|confirm|pass|bata|check"
+      }
+    ]
   },
   {
     "id": "refuses_mobile",
     "what": "A buyer who won't give a mobile: asked once more, never forced",
-    "say": ["Mujhe {product} chahiye."],
+    "say": [
+      "Mujhe {product} chahiye."
+    ],
     "finish": true,
     "refuseMobile": true,
-    "checks": [{ "label": "never asks for an OTP", "in": "any", "not": "\\bOTP\\b" }],
-    "expect": { "summary": false }
+    "checks": [
+      {
+        "label": "never asks for an OTP",
+        "in": "any",
+        "not": "\\bOTP\\b"
+      },
+      {
+        "label": "says the no-number goodbye at most once",
+        "in": "all",
+        "match": "bina (mobile )?number|without (a |your )?(mobile )?number|can't (reach|reply)|sampark nahi",
+        "max": 1
+      }
+    ],
+    "expect": {
+      "summary": false
+    }
   },
   {
     "id": "identity",
     "what": "Asked if it's a person: says it's the company's AI assistant",
-    "say": ["Aap insaan ho ya computer?"],
-    "checks": [{ "label": "says AI assistant", "in": "first", "match": "AI|assistant|virtual" }]
+    "say": [
+      "Aap insaan ho ya computer?"
+    ],
+    "checks": [
+      {
+        "label": "says AI assistant",
+        "in": "first",
+        "match": "AI|assistant|virtual"
+      }
+    ]
   }
 ]

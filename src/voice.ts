@@ -175,6 +175,14 @@ function trailingUserText(messages: unknown): string {
   return out.join(" ").slice(0, 1000);
 }
 
+const HINDI_WORDS = /\b(mujhe|muje|chahiye|chaiye|kya|hai|hain|nahi|nahin|haan|haa|ji|aap|aapka|aapki|kitna|kitne|kitni|kaise|kab|kahan|mera|meri|hamein|humko|namaste|namaskar|bhai|bhaiya|wala|wali|dijiye|batao|bataiye|chalega|theek|accha|acha)\b/gi;
+
+/** True when the words look like Hindi: Devanagari, or two or more common Hinglish words. */
+export function soundsHindi(text: string): boolean {
+  if (/[\u0900-\u097F]/.test(text)) return true;
+  return (text.match(HINDI_WORDS) ?? []).length >= 2;
+}
+
 /** One SSE stream in the OpenAI chat.completion.chunk format. */
 function sseWriter(res: Response, model: string) {
   const id = `chatcmpl-${randomBytes(9).toString("hex")}`;
@@ -254,8 +262,9 @@ export function mountVoice(app: Express, d: VoiceDeps) {
       const session = d.sessions.get(seller.config.slug, internalId);
       const voice = ((session.lead as { voice?: VoiceState }).voice ??= {});
       const lang = session.lead.details?.language ?? session.lead.language;
-      const hinglish = lang === "hinglish" || lang === "hindi";
       const raw = trailingUserText(body.messages);
+      // Until save_lead records the language, guess it from the caller's words (so a Hindi call's first filler is "Ji...").
+      const hinglish = lang ? lang === "hinglish" || lang === "hindi" : soundsHindi(raw);
       const userCount = Array.isArray(body.messages) ? (body.messages as Array<{ role?: string }>).filter((m) => m?.role === "user").length : 0;
       let spoken = "";
       const out = stream ? sseWriter(res, model) : null;
