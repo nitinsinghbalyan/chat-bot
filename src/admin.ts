@@ -94,6 +94,11 @@ const ICONS = {
   info: '<circle cx="8" cy="8" r="6"/><path d="M8 7v4"/><path d="M8 5h.01"/>',
   close: '<path d="m4 4 8 8"/><path d="m12 4-8 8"/>',
   eye: '<path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>',
+  store: '<path d="M2.5 6.5 3.5 2.5h9l1 4"/><path d="M2.5 6.5h11v1.5a1.8 1.8 0 0 1-3.7 0 1.8 1.8 0 0 1-3.6 0 1.8 1.8 0 0 1-3.7 0z"/><path d="M3.5 9.5v4h9v-4"/>',
+  inbox: '<path d="M2 9.5 4 3h8l2 6.5"/><path d="M2 9.5h3.5l1 1.5h3l1-1.5H14V13H2z"/>',
+  chat: '<path d="M13.5 10a1.5 1.5 0 0 1-1.5 1.5H5L2.5 14V3.5A1.5 1.5 0 0 1 4 2h8a1.5 1.5 0 0 1 1.5 1.5z"/>',
+  doc: '<path d="M9.5 1.5H4A1.5 1.5 0 0 0 2.5 3v10A1.5 1.5 0 0 0 4 14.5h8a1.5 1.5 0 0 0 1.5-1.5V5.5z"/><path d="M9.5 1.5v4h4"/><path d="M5.5 8.5h5"/><path d="M5.5 11h5"/>',
+  globe: '<circle cx="8" cy="8" r="6"/><path d="M2 8h12"/><path d="M8 2a9 9 0 0 1 0 12 9 9 0 0 1 0-12z"/>',
 } as const;
 const icon = (name: keyof typeof ICONS, size = 16) =>
   `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
@@ -102,12 +107,28 @@ const icon = (name: keyof typeof ICONS, size = 16) =>
 const crumbs = (...parts: Array<[string, string] | string>) =>
   `<nav class="crumb" aria-label="Breadcrumb">${parts.map((p, i) => `${i ? icon("right", 14) : ""}${typeof p === "string" ? `<span>${esc(p)}</span>` : `<a href="${p[1]}">${esc(p[0])}</a>`}`).join("")}</nav>`;
 
+/** The sidebar's counts (sellers, real leads, chats), set when the admin is mounted. */
+let navCounts: () => { sellers: number; leads: number; chats: number } = () => ({ sellers: 0, leads: 0, chats: 0 });
+
 function shell(title: string, body: string, active: Nav = ""): string {
-  const link = (key: Nav, href: string, label: string) => `<a href="${href}"${active === key ? ' aria-current="page"' : ""}>${label}</a>`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><link rel="icon" href="data:,"><title>${esc(title)} · Admin</title><link rel="stylesheet" href="/admin.css"></head>
+  let n = { sellers: 0, leads: 0, chats: 0 };
+  try {
+    n = navCounts();
+  } catch {
+    /* counts are decoration: never break a page */
+  }
+  const link = (key: Nav, href: string, label: string, ic: keyof typeof ICONS, count?: number) =>
+    `<a class="nav" href="${href}"${active === key ? ' aria-current="page"' : ""}>${icon(ic, 18)}<span class="nav-label">${label}</span>${count !== undefined ? `<span class="nav-count tnum">${count.toLocaleString("en-IN")}</span>` : ""}</a>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><link rel="icon" href="data:,"><title>${esc(title)} · Admin</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"><link rel="stylesheet" href="/admin.css"></head>
 <body>
-<header class="bar"><div class="wrap bar-row"><a class="logo" href="/admin">Seller assistants <span class="pill">Admin</span></a><nav aria-label="Primary">${link("sellers", "/admin", "Sellers")}${link("leads", "/admin/leads", "Leads")}${link("chats", "/admin/chats", "Chats")}${link("prompts", "/admin/prompts", "Common prompts")}</nav><a class="btn ghost small" href="/" target="_blank" rel="noopener">Public site ${icon("external", 14)}</a></div></header>
+<div class="app">
+<aside class="side">
+<a class="side-brand" href="/admin"><span class="side-logo" aria-hidden="true">S</span><span class="side-name"><b>Seller assistants</b><span>Admin</span></span></a>
+<nav class="side-nav" aria-label="Primary">${link("sellers", "/admin", "Sellers", "store", n.sellers)}${link("leads", "/admin/leads", "Leads", "inbox", n.leads)}${link("chats", "/admin/chats", "Chats", "chat", n.chats)}${link("prompts", "/admin/prompts", "Common prompts", "doc")}</nav>
+<a class="nav side-pub" href="/" target="_blank" rel="noopener">${icon("globe", 18)}<span class="nav-label">Public site</span>${icon("external", 14)}</a>
+</aside>
 <main class="wrap">${body}</main>
+</div>
 </body></html>`;
 }
 
@@ -370,6 +391,10 @@ ${r.traceUrl ? `<a class="btn small" href="${esc(r.traceUrl)}" target="_blank" r
 
 export function mountAdmin(app: Express, d: AdminDeps) {
   const { sellers, db, adminPassword } = d;
+  navCounts = () => {
+    const chats = db.chatCounts();
+    return { sellers: sellers.list().length, leads: Object.values(db.leadCounts()).reduce((a, b) => a + b, 0), chats: Object.values(chats).reduce((a, b) => a + b, 0) };
+  };
 
   function requireAdmin(req: Request, res: Response, next: NextFunction) {
     if (!adminPassword) {
