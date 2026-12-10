@@ -18,6 +18,7 @@ import { isSellerFileKind, SELLER_FILES, type SellerFileKind } from "./sellerFil
 import { parseSellerFile, sellerConfigSchema, SLUG_RE, type SellerContext, type SellerRegistry } from "./sellers.js";
 import { esc } from "./site/html.js";
 import { mountChats } from "./adminChats.js";
+import { mountLeadManager } from "./adminLeadManager.js";
 import { backupName, RESTORE_LIMIT_BYTES, stageRestore, writeBackup } from "./backup.js";
 import { buildCommit, config, paths } from "./config.js";
 import { isJevMode, JEV_MODE_SETTING, type JevMode, type JevService } from "./jev.js";
@@ -717,6 +718,7 @@ export function mountAdmin(app: Express, d: AdminDeps) {
 ${s.uploaded ? `<a role="menuitem" href="/admin/sellers/${slug}/kb.json">Download KB JSON</a>` : ""}
 <a role="menuitem" href="/admin/sellers/${slug}/prompts">Edit persona</a>
 <a role="menuitem" href="/admin/chats?seller=${slug}">Chats</a>
+<a role="menuitem" href="/admin/sellers/${slug}/lead-manager">Lead Manager (preview)</a>
 <form method="post" action="/admin/sellers/${slug}/recrawl"><button role="menuitem" type="submit"${canCrawl ? "" : " disabled"}>Re-crawl</button></form>
 ${s.source === "admin" ? `<form method="post" action="/admin/sellers/${slug}/delete" onsubmit="return confirm('Delete ${esc(s.config.name).replace(/'/g, "\\'")}? Its website and bot stop working. Leads and chats are kept.')"><button role="menuitem" class="danger" type="submit">Delete seller</button></form>` : ""}
 </div></details>`;
@@ -1236,6 +1238,7 @@ ${DROPZONE_SCRIPT}
     if (!s) return notFound(res);
     const off = String((req.body as Record<string, unknown>)?.price ?? "") === "off";
     db.setSetting(voicePriceSetting(s.config.slug), off ? "off" : "");
+    if ((req.body as Record<string, unknown>)?.back === "lead-manager") return res.redirect(303, `/admin/sellers/${encodeURIComponent(s.config.slug)}/lead-manager/settings?saved=1`);
     res.redirect(303, `/admin/sellers/${encodeURIComponent(s.config.slug)}?voice=${off ? "price-off" : "price-on"}#voice`);
   });
 
@@ -1911,6 +1914,7 @@ ${
   }
 
   mountChats(app, { db, sellers, requireAdmin, sameOriginPost, shell: (title, body, active) => shell(title, body, active), fmtIST: (v) => fmtIST(v), sessionLink: (lf) => sessionLink(lf) });
+  mountLeadManager(app, { db, sellers, requireAdmin, shell: (title, body, active) => shell(title, body, active), fmtIST: (v) => fmtIST(v), voiceReady: () => !!config.ELEVENLABS_API_KEY });
 
   app.get("/admin/transcript/:sessionId", requireAdmin, (req, res) => {
     const id = String(req.params.sessionId);

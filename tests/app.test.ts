@@ -260,6 +260,43 @@ describe("admin", () => {
     expect(body).toContain("Add seller");
   });
 
+  it("shows the Lead Manager preview: inbox, a lead after the call, agent settings and sample screens", async () => {
+    const get = async (p: string) => fetch(`${base}${p}`, { headers: auth(PASSWORD), redirect: "manual" });
+    const id = db.insertLead({
+      createdAt: new Date().toISOString(), seller: ALPHA, sessionId: "alpha:lm-call", mobile: "9876500011", name: "Rakesh", product: "CNC Press Brake",
+      requirements: "Capacity: 100 ton; Bed: 3 m", quantity: "2", city: "Vadodara", timeframe: "Within a month", mobileVerified: false,
+      channel: "voice", callback: "Tomorrow 11 AM", buyerAsked: ["discount", "freight"], language: "hinglish", relatedProduct: "Shearing machine", notes: ["Do you export?"],
+    });
+    const root = `/admin/sellers/${ALPHA}/lead-manager`;
+    const home = await (await get(root)).text();
+    expect(home).toContain("Actionable leads");
+    expect(home).toContain(`href="${root}/leads/${id}"`);
+    expect(home).toContain("Discount asked · your call");
+    expect(home).toContain("Callback Tomorrow 11 AM");
+    expect(home).toContain('href="tel:9876500011"');
+    const lead = await (await get(`${root}/leads/${id}`)).text();
+    expect(lead).toContain("Captured requirement");
+    expect(lead).toContain("<dt>Capacity</dt><dd>100 ton</dd>");
+    expect(lead).toContain("Needs your decision");
+    expect(lead).toContain("Do you export?");
+    expect(lead).toContain("Listed rate only, said as indicative");
+    expect((await get(`${root}/leads/999999`)).status).toBe(404);
+    expect((await get(`/admin/sellers/${BETA}/lead-manager/leads/${id}`)).status).toBe(404);
+    const settings = await (await get(`${root}/settings`)).text();
+    expect(settings).toContain('aria-checked="true"');
+    expect(settings).toContain("Coming soon");
+    const off = await fetch(`${base}/admin/sellers/${ALPHA}/voice-price`, {
+      method: "POST", headers: { ...auth(PASSWORD), Origin: base, "Content-Type": "application/x-www-form-urlencoded" }, body: "back=lead-manager&price=off", redirect: "manual",
+    });
+    expect(off.headers.get("location")).toBe(`${root}/settings?saved=1`);
+    expect(await (await get(`${root}/settings`)).text()).toContain('aria-checked="false"');
+    expect(await (await get(`${root}/leads/${id}`)).text()).toContain("Not said: your team shares every price");
+    db.setSetting(`voice_price:${ALPHA}`, "");
+    for (const screen of ["live", "buylead", "chat"]) expect(await (await get(`${root}/preview/${screen}`)).text()).toContain("Sample data");
+    expect((await get(`${root}/preview/other`)).status).toBe(302);
+    expect(await (await get(`/admin/sellers/${ALPHA}`)).text()).toContain(`href="${root}">Lead Manager (preview)</a>`);
+  });
+
   it("lists sellers as rows that link to each seller's page", async () => {
     const body = await (await fetch(`${base}/admin`, { headers: auth(PASSWORD) })).text();
     const rows = body.split('<div class="srow"').slice(1);
