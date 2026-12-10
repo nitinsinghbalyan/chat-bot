@@ -862,7 +862,7 @@
 
   // ---- the voice screen: an orb that follows the voices, one status word, the words as a caption ----
   // The thread behind it keeps filling as the call goes (addMsg, addCards, addSummary, addChips).
-  var stage = { mode: "connecting", vol: 0, raf: 0, clock: 0, startedAt: 0, capTimer: 0, capTimeouts: [], capText: "", capWords: null, capStartedAt: 0, aligned: false, think: 0 };
+  var stage = { mode: "connecting", vol: 0, raf: 0, clock: 0, startedAt: 0, capTimer: 0, capWords: null, capStartedAt: 0, aligned: false, think: 0 };
   var STAGE_WORD = { connecting: "Connecting…", listening: "Listening", thinking: "Thinking…", speaking: "Speaking" };
 
   function stageShown() {
@@ -937,10 +937,10 @@
   }
   function clearCaption() {
     clearInterval(stage.capTimer);
-    stage.capTimeouts.forEach(clearTimeout);
-    stage.capTimeouts = [];
     stage.capTimer = 0;
     stage.capWords = null;
+    stage.aligned = false;
+    stage.al = newTimeline();
   }
   /** The buyer's words, shown in grey until the agent answers. */
   function captionMe(text) {
@@ -948,55 +948,111 @@
     stageCap.className = "vcap me";
     stageCap.textContent = capTail(text);
   }
+  /**
+   * The agent's caption. Audio chunks come with each character's time inside the chunk
+   * (onAudioAlignmentPlayback); they play one after another, so each chunk is queued after the
+   * previous one ends (timings never overlap). Words show whole, and the clean text of the reply
+   * (the transcript line, then the written reply) is what's shown, up to what has been spoken.
+   */
+  function newTimeline() {
+    return { text: "", times: [], end: 0 };
+  }
+  stage.al = newTimeline();
+  stage.clean = "";
   /** A new agent reply starts: its words appear as they are spoken. */
   function captionAgentStart() {
-    // The reply's text can arrive just before its audio starts: keep that reveal going.
-    if (stage.capWords && Date.now() - stage.capStartedAt < 2500) return;
+    // The reply's text can arrive just before its audio starts: keep it.
+    var keep = stage.clean && Date.now() - stage.capStartedAt < 2500;
     clearCaption();
-    stage.capText = "";
+    stage.al = newTimeline();
     stage.aligned = false;
+    if (!keep) stage.clean = "";
     stageCap.className = "vcap";
     stageCap.textContent = "";
+    if (keep) startPaced();
   }
-  /** The agent's reply text (onMessage): revealed at a speaking pace unless the audio's own timings come. */
-  function captionAgent(text) {
-    if (stage.aligned) return;
-    clearCaption();
-    stageCap.className = "vcap";
-    var words = String(text).split(/\s+/).filter(Boolean);
+  /** Words of `text` that end within the first `chars` characters (whole words only). */
+  function wordsUpTo(text, chars) {
+    if (chars >= text.length) return text;
+    var cut = text.slice(0, chars);
+    // The next character starts a new word: the last word is whole.
+    if (/\s/.test(text.charAt(chars))) return cut;
+    var sp = cut.search(/\s\S*$/);
+    return sp < 0 ? "" : cut.slice(0, sp);
+  }
+  function renderAligned() {
+    var al = stage.al;
+    var now = Date.now();
+    var n = 0;
+    while (n < al.times.length && al.times[n] <= now) n++;
+    var text = stage.clean || al.text;
+    var shown = n >= al.text.length && now >= al.end ? text : wordsUpTo(text, n);
+    stageCap.textContent = capTail(shown.trim());
+    if (now >= al.end + 400 && stage.capTimer) {
+      clearInterval(stage.capTimer);
+      stage.capTimer = 0;
+    }
+  }
+  /** Without audio timings: the clean text at a speaking pace (about three words a second). */
+  function startPaced() {
+    clearInterval(stage.capTimer);
+    var words = stage.clean.split(/\s+/).filter(Boolean);
     var n = 0;
     stage.capWords = words;
-    stage.capStartedAt = Date.now();
     var tick = function () {
+      if (stage.aligned) return;
       n = Math.min(words.length, n + 1);
       stageCap.textContent = capTail(words.slice(0, n).join(" "));
-      if (n >= words.length) clearCaption();
+      if (n >= words.length) {
+        clearInterval(stage.capTimer);
+        stage.capTimer = 0;
+      }
     };
     tick();
     stage.capTimer = setInterval(tick, 320);
   }
-  /** Each audio chunk as it starts playing: its characters at their own times (not sent on WebRTC). */
+  /** The agent's reply text (onMessage, or the written reply): the clean words to show. */
+  function captionAgent(text) {
+    text = String(text || "").trim();
+    if (!text) return;
+    stage.clean = text;
+    stage.capStartedAt = Date.now();
+    stageCap.className = "vcap";
+    if (stage.aligned) return renderAligned();
+    startPaced();
+  }
+  /** One audio chunk as it starts playing: queued after the previous chunk (not sent on WebRTC). */
   function captionAligned(a) {
     if (!a || !a.chars || !a.chars.length) return;
+    var al = stage.al;
     if (!stage.aligned) {
-      clearCaption();
+      clearInterval(stage.capTimer);
+      stage.capTimer = 0;
       stage.aligned = true;
-      stage.capText = "";
     }
-    stageCap.className = "vcap";
+    var now = Date.now();
+    var base = Math.max(now, al.end);
+    var starts = a.char_start_times_ms || [];
+    var durs = a.char_durations_ms || [];
+    var last = 0;
     a.chars.forEach(function (ch, i) {
-      stage.capTimeouts.push(
-        setTimeout(function () {
-          stage.capText += ch;
-          stageCap.textContent = capTail(stage.capText);
-        }, Math.max(0, (a.char_start_times_ms && a.char_start_times_ms[i]) || 0)),
-      );
+      var t = Math.max(0, Number(starts[i]) || 0);
+      al.text += ch;
+      al.times.push(base + t);
+      last = Math.max(last, t + (Number(durs[i]) || 0));
     });
+    al.end = base + last;
+    stageCap.className = "vcap";
+    if (!stage.capTimer) stage.capTimer = setInterval(renderAligned, 80);
+    renderAligned();
   }
-  /** The reply finished or was cut off: show the rest at once. */
+  /** The reply finished or was cut off: its whole clean text. */
   function captionFinish() {
-    if (stage.capWords) stageCap.textContent = capTail(stage.capWords.join(" "));
-    if (!stage.aligned) clearCaption();
+    clearInterval(stage.capTimer);
+    stage.capTimer = 0;
+    var text = stage.clean || (stage.capWords ? stage.capWords.join(" ") : "") || stage.al.text;
+    if (text) stageCap.textContent = capTail(text.trim());
+    stage.capWords = null;
   }
   /** This turn's buttons (tap to answer) and what landed in the chat (cards, summary): a tap opens it there. */
   function stagePills(ui, where) {
@@ -1103,6 +1159,13 @@
       if (entry.text) addMsg("bot", entry.text);
       state.history.push(entry);
       me.skipAgentUntil = Date.now() + 10000;
+    }
+    // The voice screen's caption: the reply as written replaces the words as heard.
+    if (call === me && ui.reply) {
+      if (stage.mode === "speaking") {
+        stage.clean = ui.reply;
+        if (stage.aligned) renderAligned();
+      } else if (stageCap.className === "vcap" && stage.mode !== "thinking") stageCap.textContent = capTail(ui.reply);
     }
     retireChips("", null);
     var where = {};

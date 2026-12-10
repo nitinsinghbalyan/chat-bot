@@ -24,6 +24,7 @@ import type { BotKey, ChatDb } from "./db.js";
 import { checkInput, RateLimiter } from "./guardrails.js";
 import type { SellerContext, SellerRegistry } from "./sellers.js";
 import type { Session, SessionStore } from "./session.js";
+import { type AgentExpect, VoiceAgents } from "./voiceAgent.js";
 
 /** The settings key of a seller's ElevenLabs agent id. */
 export const voiceAgentSetting = (slug: string) => `voice_agent:${slug}`;
@@ -75,6 +76,8 @@ export interface VoiceDeps {
   baseUrl?: string;
   /** Milliseconds without a first word before the filler is spoken. */
   fillerAfterMs?: number;
+  /** The agent check (src/voiceAgent.ts): at call start, logs an agent that doesn't use this bot. */
+  agents?: VoiceAgents;
 }
 
 const VOICE_SESSION_RE = /^[A-Za-z0-9_-]{16,64}$/;
@@ -89,6 +92,15 @@ export const voicePriceSetting = (slug: string) => `voice_price:${slug}`;
 
 /** The agent's First message: neutral, since the call takes the mobile first unless the chat already has it. */
 export const voiceGreeting = (sellerName: string) => `Namaste! I'm the AI assistant for ${sellerName}. How can I help you today?`;
+/** What the seller's agent should carry, for this server's origin (`https://host`). */
+export const agentExpect = (seller: SellerContext, origin: string): AgentExpect => ({
+  slug: seller.config.slug,
+  origin,
+  sellerName: seller.config.name,
+  prompt: `Sales assistant for ${seller.config.name}. ${VOICE_PROMPT_LINE}`,
+  firstMessage: voiceGreeting(seller.config.name),
+  modelId: VOICE_MODEL_ID,
+});
 const CALL_ID_RE = /call id:?\s*([A-Za-z0-9_-]{16,64})(?![A-Za-z0-9_-])/i;
 
 /**
@@ -402,6 +414,15 @@ export function mountVoice(app: Express, d: VoiceDeps) {
       }
       res.setHeader("Cache-Control", "no-store");
       res.json({ signedUrl: j.signed_url, sessionId: callId });
+      // Not awaited, never blocks a call: an agent on its own LLM answers with its own prompt, not this bot.
+      const slug = seller.config.slug;
+      void d.agents
+        ?.check(agentId, agentExpect(seller, `${req.protocol}://${req.headers.host}`))
+        .then((c) => {
+          if (!c.error && !c.usesBot)
+            console.warn(`[voice] agent ${agentId} for ${slug} is not using this bot's Custom LLM: ${c.items.filter((i) => i.blocking).map((i) => i.text).join("; ")}`);
+        })
+        .catch(() => {});
     } catch (err) {
       console.error("[voice] signed URL failed", err);
       res.status(502).json({ error: "The call could not be started. Please try again." });

@@ -466,6 +466,14 @@ table.faq-preview th, table.faq-preview td { text-align: left; vertical-align: t
 .engine-jev { color: var(--accent); font-weight: 600; }
 .voice-form { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
 .voice-form button { align-self: flex-start; }
+.agent-check { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.agent-check-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.agent-check-head a { margin-left: auto; }
+.agent-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; overflow-wrap: anywhere; }
+.agent-checks li.ok span { color: var(--success); }
+.agent-checks li.warn span { color: var(--warn); }
+.agent-checks li.bad { color: var(--error-text); }
+.agent-checks li.bad span { color: var(--error); }
 .jev-mode { color: var(--accent); }
 .warn-text { color: var(--warn); }
 

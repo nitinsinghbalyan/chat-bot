@@ -1,0 +1,187 @@
+/**
+ * The seller's ElevenLabs agent, checked and set up from the seller page (docs/VOICE.md).
+ *
+ * A call is only this bot when the agent uses it as its **Custom LLM**. An agent left on its own LLM
+ * (or one whose Custom LLM points elsewhere, or whose backup LLM takes over when this server fails)
+ * answers with whatever prompt it was created with, e.g. a lead-qualification template that asks
+ * "are you the decision maker?". The check reads the agent (`GET /v1/convai/agents/{id}`); the setup
+ * stores a new Live bot key as a workspace secret (`POST /v1/convai/secrets`) and PATCHes the agent.
+ * Field names follow the ElevenLabs API (the @elevenlabs/elevenlabs-js types).
+ */
+import { config } from "./config.js";
+
+export interface AgentCheckItem {
+  ok: boolean;
+  /** What was found, in plain words. */
+  text: string;
+  /** True when the call won't be this bot at all (not merely a setting to tidy). */
+  blocking?: boolean;
+}
+export interface AgentCheck {
+  /** Every item ok. */
+  ok: boolean;
+  /** The calls are answered by this bot (no blocking item). */
+  usesBot: boolean;
+  items: AgentCheckItem[];
+  at: number;
+  /** The agent couldn't be read (HTTP error, network): items is empty. */
+  error?: string;
+}
+
+/** What the agent should carry for this seller on this server. */
+export interface AgentExpect {
+  slug: string;
+  /** `https://host` of this server, as the admin reached it. */
+  origin: string;
+  sellerName: string;
+  /** The system prompt line ("Sales assistant for X. Call id: {{session_id}}"). */
+  prompt: string;
+  firstMessage: string;
+  modelId: string;
+}
+
+interface AgentPrompt {
+  prompt?: string | null;
+  llm?: string | null;
+  custom_llm?: { url?: string | null; model_id?: string | null; api_key?: { secret_id?: string; env_var_label?: string } | null } | null;
+  backup_llm_config?: { preference?: string | null } | null;
+}
+interface AgentBody {
+  conversation_config?: { agent?: { first_message?: string | null; prompt?: AgentPrompt | null } | null } | null;
+}
+
+/** The Custom LLM path for a seller (ElevenLabs appends /chat/completions; the form without /v1 works too). */
+export const voiceLlmPath = (slug: string) => `/api/v1/bots/${slug}/voice/v1`;
+
+const CACHE_MS = 5 * 60 * 1000;
+
+/** Reads an agent's settings into plain ✓/✗ items. Pure: tests call it with sample agents. */
+export function judgeAgent(agent: AgentBody, e: AgentExpect): Omit<AgentCheck, "at"> {
+  const a = agent.conversation_config?.agent ?? {};
+  const p = a.prompt ?? {};
+  const items: AgentCheckItem[] = [];
+  const custom = p.llm === "custom-llm";
+  items.push(
+    custom
+      ? { ok: true, text: "LLM: Custom LLM (this bot writes every reply)" }
+      : { ok: false, blocking: true, text: `LLM: ${p.llm || "not set"}, not Custom LLM. The agent answers with its own prompt, so this bot (its flow, knowledge base and prices) never runs` },
+  );
+  if (custom) {
+    let url: URL | null = null;
+    try {
+      url = p.custom_llm?.url ? new URL(p.custom_llm.url) : null;
+    } catch {
+      url = null;
+    }
+    const want = voiceLlmPath(e.slug);
+    const pathOk = !!url && [want, want.replace(/\/v1$/, "")].includes(url.pathname.replace(/\/+$/, "").replace(/\/chat\/completions$/, ""));
+    const host = new URL(e.origin).host;
+    if (!url || !pathOk) items.push({ ok: false, blocking: true, text: `Custom LLM URL: ${p.custom_llm?.url || "empty"}, should be ${e.origin}${want}` });
+    else if (url.host !== host) items.push({ ok: false, blocking: true, text: `Custom LLM URL points at another server (${url.host}), not this one (${host})` });
+    else items.push({ ok: true, text: "Custom LLM URL: this server" });
+    items.push(p.custom_llm?.api_key ? { ok: true, text: "Custom LLM API key: set (a secret)" } : { ok: false, blocking: true, text: "Custom LLM API key: none, so this server refuses every turn" });
+  }
+  const prompt = p.prompt ?? "";
+  if (!prompt.includes("{{session_id}}")) items.push({ ok: false, blocking: true, text: "System prompt has no \"Call id: {{session_id}}\" line, so turns can't find their call" });
+  else if (prompt.length > 300) items.push({ ok: false, text: `System prompt is long (${prompt.length} characters, a template?). This bot ignores it, but ElevenLabs' backup LLM would answer with it` });
+  else items.push({ ok: true, text: "System prompt: the call id line" });
+  const backup = p.backup_llm_config?.preference ?? "default";
+  items.push(backup === "disabled" ? { ok: true, text: "Backup LLM: off" } : { ok: false, text: "Backup LLM: on. If this server is slow or down, ElevenLabs' own LLM answers with the agent's prompt instead of this bot" });
+  const first = (a.first_message ?? "").trim();
+  items.push(
+    !first
+      ? { ok: true, text: "First message: empty (the bot greets on the first turn)" }
+      : first === e.firstMessage
+        ? { ok: true, text: "First message: ours" }
+        : { ok: false, text: `First message: "${first.slice(0, 160)}", not ours ("${e.firstMessage}")` },
+  );
+  return { ok: items.every((i) => i.ok), usesBot: !items.some((i) => i.blocking), items };
+}
+
+export interface VoiceAgentsDeps {
+  fetch?: typeof fetch;
+  apiKey?: string;
+  baseUrl?: string;
+}
+
+/** Talks to ElevenLabs about agents; keeps each agent's last check for 5 minutes. */
+export class VoiceAgents {
+  private cache = new Map<string, AgentCheck>();
+  /** Sellers whose agent, last checked, doesn't use this bot (shown on /health). */
+  readonly notUsingBot = new Set<string>();
+  constructor(private d: VoiceAgentsDeps = {}) {}
+
+  private key = () => this.d.apiKey ?? config.ELEVENLABS_API_KEY;
+  private base = () => (this.d.baseUrl ?? config.ELEVENLABS_BASE_URL).replace(/\/+$/, "");
+  private doFetch: typeof fetch = (...a) => (this.d.fetch ?? fetch)(...a);
+  get enabled(): boolean {
+    return !!this.key();
+  }
+
+  /** The last check of this agent, if fresh. */
+  cached(agentId: string): AgentCheck | null {
+    const c = this.cache.get(agentId);
+    return c && Date.now() - c.at < CACHE_MS ? c : null;
+  }
+
+  async check(agentId: string, e: AgentExpect, opts: { fresh?: boolean } = {}): Promise<AgentCheck> {
+    const hit = opts.fresh ? null : this.cached(agentId);
+    if (hit) return hit;
+    let out: AgentCheck;
+    try {
+      const r = await this.doFetch(`${this.base()}/v1/convai/agents/${encodeURIComponent(agentId)}`, { headers: { "xi-api-key": this.key() ?? "" }, signal: AbortSignal.timeout(6000) });
+      if (!r.ok) {
+        const why = r.status === 404 ? "no agent with this id in the ElevenLabs account of the server's key" : `ElevenLabs answered HTTP ${r.status}`;
+        out = { ok: false, usesBot: true, items: [], at: Date.now(), error: why };
+      } else {
+        out = { ...judgeAgent((await r.json()) as AgentBody, e), at: Date.now() };
+      }
+    } catch (err) {
+      out = { ok: false, usesBot: true, items: [], at: Date.now(), error: `couldn't reach ElevenLabs (${(err as Error).name})` };
+    }
+    this.cache.set(agentId, out);
+    if (out.error) return out;
+    if (out.usesBot) this.notUsingBot.delete(e.slug);
+    else this.notUsingBot.add(e.slug);
+    return out;
+  }
+
+  /**
+   * Points the agent at this bot: stores `botKey` (a new Live key) as a workspace secret, then sets
+   * Custom LLM (URL, model id, that secret), the call id prompt line, our First message and no backup LLM.
+   */
+  async setup(agentId: string, e: AgentExpect, botKey: string): Promise<{ ok: true } | { ok: false; error: string }> {
+    const headers = { "xi-api-key": this.key() ?? "", "Content-Type": "application/json" };
+    try {
+      const s = await this.doFetch(`${this.base()}/v1/convai/secrets`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ type: "new", name: `seller-bot ${e.slug} ${new Date().toISOString().slice(0, 16)}`, value: botKey }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!s.ok) return { ok: false, error: `Saving the key as an ElevenLabs secret failed: HTTP ${s.status} ${(await s.text().catch(() => "")).slice(0, 200)}` };
+      const secretId = ((await s.json()) as { secret_id?: string }).secret_id;
+      if (!secretId) return { ok: false, error: "ElevenLabs saved the secret but returned no secret_id" };
+      const body = {
+        conversation_config: {
+          agent: {
+            first_message: e.firstMessage,
+            prompt: {
+              prompt: e.prompt,
+              llm: "custom-llm",
+              custom_llm: { url: `${e.origin}${voiceLlmPath(e.slug)}`, model_id: e.modelId, api_key: { secret_id: secretId } },
+              backup_llm_config: { preference: "disabled" },
+            },
+          },
+        },
+      };
+      const r = await this.doFetch(`${this.base()}/v1/convai/agents/${encodeURIComponent(agentId)}`, { method: "PATCH", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
+      if (!r.ok) return { ok: false, error: `Updating the agent failed: HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 200)}` };
+      this.cache.delete(agentId);
+      this.notUsingBot.delete(e.slug);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: `Couldn't reach ElevenLabs (${(err as Error).name})` };
+    }
+  }
+}

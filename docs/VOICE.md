@@ -22,6 +22,7 @@ Code: `src/voice.ts` (endpoints), `public/widget.js` (the mic button, call bar a
    - one status word (Connecting…, Listening, Thinking…, Speaking, Muted) and a live caption: the buyer's last words in grey, then the agent's words as they are spoken (`onAudioAlignmentPlayback`, else a paced reveal of the transcript);
    - that turn's reply buttons as tappable pills (a tap is the buyer's answer, as in the chat), and one pill for cards or the summary ("2 items shared · View") that opens the chat at them;
    - Mute, End and Chat buttons; Chat gets a dot when something new landed in the thread.
+   Captions: audio chunks are queued one after another (never overlapping), words show whole, and the text shown is the reply's clean text (the transcript line, then the reply as written).
    The chat thread keeps filling behind the screen all the time. Chat, the chevron or `Esc` show it; the **Voice** button on the green call bar goes back. Ending the call closes the screen and the thread says "Call ended". With reduced motion the orb doesn't move.
 
 Every call is in `/admin/chats` under **Voice call**, and in Langfuse with the tag `voice`.
@@ -81,7 +82,9 @@ The buyer is scripted (no Anthropic key needed) and answers the bot's last quest
 
 1. Upload the seller's export on `/admin` (**+ Add seller**), as for any seller. Seller files are never committed to the repo.
 2. On the seller's page, in the **Bot API** card, generate a **Live** key. It is shown once; copy it straight into ElevenLabs in step 3, and never paste it into a chat.
-3. In ElevenLabs (elevenlabs.io → Agents), create an agent (or open one) and set, on the agent page:
+3. In ElevenLabs (elevenlabs.io → Agents), create an agent (or open one). Then either:
+   - **the quick way** (Dec 10): save its id on the seller's page (step 4) and click **Set up the agent for me** in the Voice card's **Agent check**. The server makes a new Live key, saves it in ElevenLabs as a workspace secret (it never shows on screen), and sets the agent to Custom LLM on this server with the system prompt line, the First message and no backup LLM. Voice, language and voice mode stay as you set them. Or
+   - set it by hand, on the agent page:
 
    | Setting | Value |
    |---|---|
@@ -98,6 +101,12 @@ The buyer is scripted (no Anthropic key needed) and answers the bot's last quest
 
    Then click **Publish** (top right); changes aren't live until published. The labels above are from the agent page as seen on 9 Dec 2026; ElevenLabs may move them.
 4. Copy the agent's id (`agent_…`, in the browser's address bar on the agent page) into the **Voice calls** card on the seller's page and save. The chat's mic button appears for that seller once the server has `ELEVENLABS_API_KEY`.
+
+**Agent check** (Voice card, Dec 10). With an agent id saved, the seller's page reads the agent from ElevenLabs (cached 5 minutes, **Check again** to refresh) and lists each setting ✓/✗:
+- **Not this bot** (calls don't run this bot at all): the LLM isn't Custom LLM; its URL points at another seller or another server (e.g. the old Render host after a move); it has no API key; the system prompt has no `Call id: {{session_id}}` line. An agent left like this answers with its own template prompt (e.g. "are you the owner or the decision maker?"), and none of the flow, knowledge base or price rules apply.
+- **Tidy up** (the bot answers, but): the backup LLM is on (if this server is slow or down, ElevenLabs' own LLM answers with the agent's prompt), the system prompt is a long template, or the First message isn't ours.
+
+Each call start also checks the agent (without delaying the call) and logs `[voice] agent … is not using this bot's Custom LLM`; `/health` lists such sellers under `voice.notUsingBot`.
 
 To turn calls off for a seller, clear the agent id and save.
 
