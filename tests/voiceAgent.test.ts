@@ -26,7 +26,7 @@ const expectFor = (origin: string): AgentExpect => ({
 const agentWith = (prompt: Record<string, unknown>, first = "") => ({ conversation_config: { agent: { first_message: first, prompt } } });
 const good = (origin: string) =>
   agentWith(
-    { prompt: "Sales assistant for Alpha Presses. Call id: {{session_id}}", llm: "custom-llm", custom_llm: { url: `${origin}/api/v1/bots/${ALPHA}/voice/v1`, model_id: "seller-bot", api_key: { secret_id: "sec_1" } }, backup_llm_config: { preference: "disabled" } },
+    { prompt: "Sales assistant for Alpha Presses. Call id: {{session_id}}", llm: "custom-llm", custom_llm: { url: `${origin}/api/v1/bots/${ALPHA}/voice/v1`, model_id: "seller-bot", api_key: { secret_id: "sec_1" } }, backup_llm_config: { preference: "disabled" }, cascade_timeout_seconds: 10 },
     "Namaste! I'm the AI assistant for Alpha Presses. How can I help you today?",
   );
 const TEMPLATE = "You are a friendly lead qualification agent. Ask whether the caller is the business owner or the decision maker, their budget and timeline. ".repeat(4);
@@ -78,6 +78,11 @@ describe("judging the seller's ElevenLabs agent", () => {
     expect(slow[1]).toMatch(/turn eagerness is Patient/);
     expect(slow[2]).toMatch(/voice model is eleven_multilingual_v2.*Flash v2\.5/);
     expect(slow[3]).toMatch(/own filler plays after 1s/);
+    // ElevenLabs' 4 s default wait (no value) gives up on a slow first answer.
+    delete g.conversation_config.agent.prompt.cascade_timeout_seconds;
+    const wait = judgeAgent(g, e).items.find((i) => i.speed && /waits only/.test(i.text));
+    expect(wait?.text).toMatch(/waits only 4s.*sets 10s/);
+    g.conversation_config.agent.prompt.cascade_timeout_seconds = 10;
     // A fast agent: nothing to tidy.
     g.conversation_config.turn = { speculative_turn: false, turn_eagerness: "normal" };
     g.conversation_config.tts = { model_id: "eleven_flash_v2_5" };
@@ -148,6 +153,7 @@ describe("the Voice card's agent check and one-click setup", () => {
         llm: "custom-llm",
         custom_llm: { url: `${base}/api/v1/bots/${ALPHA}/voice/v1`, model_id: "seller-bot", api_key: { secret_id: "sec_new" } },
         backup_llm_config: { preference: "disabled" },
+        cascade_timeout_seconds: 10,
       },
     });
     // No speculative turn (it runs turns the buyer hasn't finished); the voice is never touched.

@@ -1159,11 +1159,13 @@
     heard(call, text, tapped, true);
     updateGo();
   }
+  /** The server's fillers (src/voice.ts FILLERS) and the older "Ji." / "Okay.", said alone. */
+  var FILLER_ONLY = /^\s*(?:ji|okay|ok|sure|right|achha)?[,.…\s]*(?:ek second|dekhta hoon|ek pal|one moment|let me check|one second)?[.…\s]*$/i;
   /** What the agent said, as the call transcribed it: shown at once, replaced by the written reply when its turn's details arrive. */
   function agentSaid(me, text) {
     if (current !== me.slug) return;
-    // Only the short "Ji." / "Okay." said while a reply was on its way (the buyer went on talking): not a reply.
-    if (/^\s*(ji|okay|ok)[.…\s]*$/i.test(text)) return;
+    // Only the short filler ("Ji, ek second.", "Sure, one moment.") said while a reply was on its way (the buyer went on talking): not a reply.
+    if (FILLER_ONLY.test(text)) return;
     if (call === me) captionAgent(text);
     if (me.skipAgentUntil && Date.now() < me.skipAgentUntil) {
       // This turn's written reply is already in the thread.

@@ -12,7 +12,7 @@ Code: `src/voice.ts` (endpoints), `public/widget.js` (the mic button, call bar a
    - It sends the whole conversation, starting with the agent's system prompt. That prompt carries the line `Call id: {{session_id}}`, which ElevenLabs fills with the page's session id, so the server knows which call each turn belongs to. (The server also reads `elevenlabs_extra_body.sessionId`, but the page doesn't send it: ElevenLabs closes the call at once when the agent doesn't allow that override.) If a call ends without the buyer ending it, the page shows why and reports it to the server log as `[voice] call ended for <slug>: …`.
    - The buyer's newest words become one bot turn in the chat's session, with the call rules on (`prompts/voice.md`). The channel is set per turn: typed messages after the call follow the chat's rules again. A mobile typed in the chat but not yet verified with the OTP is dropped on the call (there's no OTP on a call): the call asks for it again, first.
    - The reply streams back as SSE `data: {...}` chunks, ending with `data: [DONE]`.
-   - If the first words take more than 0.9 s, a short filler ("Ji." / "Okay.") is spoken first. It is a whole sentence, so the voice says it at once.
+   - If the first words take more than 0.9 s, a short filler sentence is spoken first ("Ji, ek second." / "Sure, one moment.", varied per turn: `fillerFor`). A real sentence, so the voice says it at once and ElevenLabs counts it as the reply starting (a bare "Ji." didn't, Dec 11).
    - A question with options is asked the way a shopkeeper would (Dec 11). The question names the spec, and its options are part of the same question: "Aapko kaun sa material grade chahiye, 202 ya SS 202?". Over four options, it names three and adds "ya koi aur". It never says "you can say". If the model's question leaves out the options, they are added at its end ("… chahiye? 202 ya SS 202?"). If the model showed buttons but wrote no question, the server asks it from the spec's name (`specQuestion`, `src/voiceWords.ts`) and the turn ends without another model call. Options are never said on their own. The question with its buttons ends the turn even when `save_lead` or `share_media` ran beside it.
    - Buttons go only with a question about them. They are never shown while the bot asks for the name or number, and no spec buttons appear before the name is known. Buttons that weren't shown don't count the spec as asked, so the next turn still asks it.
    - If ElevenLabs asks again for words already answered, the same reply is replayed and nothing runs twice.
@@ -40,12 +40,12 @@ Once the agent really used this bot (before that, ElevenLabs' own LLM had been a
 - **A request ElevenLabs dropped while it waited** for the turn before it (the buyer kept talking, a speculative turn) is skipped (`[voice] <slug>: skipped a request ElevenLabs dropped…`); its words come again in the next request.
 - **Every turn logs where its time went** (no buyer words): `[voice] timing <slug> turn 6: queued 0.0s · jev not waited for · haiku r1 first token 0.8s of 1.3s (cache 43k read, 0 written) · first words 0.9s · options 1.3s · screen 1.3s · done 1.3s`.
 - **Every call logs ElevenLabs' own timings**: when a call ends the page sends its conversation id to `POST /api/voice/<slug>/ended`; about 20 s later the server reads `GET /v1/convai/conversations/{id}` and logs each per-turn metric's median and max (`[voice] call metrics <slug>: convai_llm_service_ttfb median … · …`): speech-to-text, this server's first byte, the voice's first byte.
-- **The Agent check flags settings that slow every turn** ("Speed" lines): speculative turn on, turn eagerness Patient, a voice model other than Flash/Turbo or v3 conversational (v3 conversational measured 0.12 s to first audio on a real call), and ElevenLabs' own soft-timeout filler under 2 s (it talks over the bot's "Ji..."). **Set up the agent for me** also turns speculative turn off; it never changes the voice or its model.
+- **The Agent check flags settings that slow every turn** ("Speed" lines): speculative turn on, turn eagerness Patient, a voice model other than Flash/Turbo or v3 conversational (v3 conversational measured 0.12 s to first audio on a real call), and ElevenLabs' own soft-timeout filler under 2 s (it talks over the bot's "Ji..."). It also flags how long ElevenLabs waits for this bot (`cascade_timeout_seconds`, under 8 s). **Set up the agent for me** also turns speculative turn off and sets that wait to 10 s; it never changes the voice or its model.
 
 **The buyer's words in the thread** (Dec 11): one buyer bubble per call turn, always just before that turn's reply.
 - The words come from the call's transcript. When the turn's details arrive, the server's `heard` places them. A transcript that arrives after the reply has started, or comes in two pieces because the buyer paused, is merged and moved there.
 - The same words transcribed again late are dropped, so they never clear the turn's buttons.
-- A lone "Ji." from a reply the buyer talked over isn't shown.
+- A lone filler ("Ji, ek second.") from a reply the buyer talked over isn't shown.
 - A reload keeps this order.
 
 **First real call (Dec 11, before these fixes)**, from the timings ElevenLabs reports per turn:
@@ -54,6 +54,15 @@ Once the agent really used this bot (before that, ElevenLabs' own LLM had been a
 - First sentence from this server: 3.8 s. That was two Haiku rounds when the first round had only tools, plus a first token of 1.2–2.6 s.
 
 The fixes above remove the second round and make the filler count. The cache figures in the timing line show whether the first token is a cache miss.
+
+**Second call (Dec 11, 07:11 UTC)** ended after one turn:
+- `haiku r1 first token 6.0s (cache 0 read, 48k written)`: the call's first turn wrote the whole prompt cache (the voice tools + the system prompt, about 48k tokens). A turn that reads it starts in 1–2 s.
+- `agents_turn_llm_failure 5.28s`: ElevenLabs waits on a Custom LLM only `cascade_timeout_seconds` (default 4 s, range 2–15), then counts the turn failed and asks again; the "Ji." at 0.9 s didn't count. The call stalled.
+
+Fixed (Dec 11):
+- **Cache warm-up at call start.** `POST /api/voice/<slug>/session` starts `warmCache` (`src/claude.ts`): a `max_tokens: 0` request with exactly the turn's model, voice tools, system prompt and effort, so nothing is generated. It runs while the agent says its first message, at most once per seller per 4 minutes (the cache lives 5). Render logs `[voice] cache warmed for <slug> in 4.1s (0k read, 48k written)`. Jev-engine sellers skip it.
+- **The filler is a real sentence** (above).
+- **ElevenLabs waits 10 s** after **Set up the agent for me** (Agent check flags less than 8 s).
 
 Measured locally with a fake model timed like Haiku on a call (first token 0.8 s, Jev 0.6 s in Shadow): first real words 1.5 s → 0.8 s, buttons read out 2.6 s → 1.35 s, buttons on screen 3.1 s → 1.35 s, a turn after a dropped request 4.0 s → 1.6 s.
 
