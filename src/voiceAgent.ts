@@ -47,6 +47,8 @@ interface AgentPrompt {
   llm?: string | null;
   custom_llm?: { url?: string | null; model_id?: string | null; api_key?: { secret_id?: string; env_var_label?: string } | null } | null;
   backup_llm_config?: { preference?: string | null } | null;
+  /** How long ElevenLabs waits on the LLM before it counts the turn failed (2–15 s, default 4). */
+  cascade_timeout_seconds?: number | null;
 }
 interface AgentBody {
   conversation_config?: {
@@ -64,6 +66,14 @@ const FAST_TTS = /^eleven_(flash|turbo)_|^eleven_v3_conversational/;
 export const voiceLlmPath = (slug: string) => `/api/v1/bots/${slug}/voice/v1`;
 
 const CACHE_MS = 5 * 60 * 1000;
+
+/**
+ * How long ElevenLabs should wait on this bot. Its default (4 s) is shorter than a slow first turn: on
+ * Dec 11 it gave up at 5.3 s (agents_turn_llm_failure) while the reply came at 6.9 s, and the call stalled.
+ */
+export const LLM_WAIT_SECONDS = 10;
+/** Below this the Agent check flags the wait. */
+const LLM_WAIT_MIN = 8;
 
 /** Reads an agent's settings into plain ✓/✗ items. Pure: tests call it with sample agents. */
 export function judgeAgent(agent: AgentBody, e: AgentExpect): Omit<AgentCheck, "at"> {
@@ -112,12 +122,16 @@ export function judgeAgent(agent: AgentBody, e: AgentExpect): Omit<AgentCheck, "
 /** Agent settings that slow every turn of a call down, each with what to change in ElevenLabs. */
 export function speedItems(agent: AgentBody): AgentCheckItem[] {
   const turn = agent.conversation_config?.turn ?? {};
+  const wait = agent.conversation_config?.agent?.prompt?.cascade_timeout_seconds;
   const tts = agent.conversation_config?.tts?.model_id ?? "";
   const out: AgentCheckItem[] = [];
   out.push(
     turn.speculative_turn
       ? { ok: false, speed: true, text: "Speed: speculative turn is on. ElevenLabs asks this bot before the buyer has finished and throws the answer away when they go on talking, and the real turn waits behind it. Turn it off (Advanced, Turn taking) or click Set up the agent for me" }
       : { ok: true, speed: true, text: "Speed: speculative turn off" },
+    typeof wait === "number" && wait >= LLM_WAIT_MIN
+      ? { ok: true, speed: true, text: `Speed: ElevenLabs waits up to ${wait}s for this bot` }
+      : { ok: false, speed: true, text: `Speed: ElevenLabs waits only ${typeof wait === "number" ? wait : 4}s for this bot's reply, then counts the turn failed and asks again, so a slow first answer stalls the call. Click Set up the agent for me (it sets ${LLM_WAIT_SECONDS}s; Agent, LLM, Cascade timeout)` },
   );
   if (turn.turn_eagerness === "patient") out.push({ ok: false, speed: true, text: "Speed: turn eagerness is Patient, so the agent waits longer after the buyer stops talking. Normal answers sooner (Advanced, Turn taking)" });
   if (tts && !FAST_TTS.test(tts)) out.push({ ok: false, speed: true, text: `Speed: the voice model is ${tts}, which starts speaking more slowly than Flash v2.5 (Voice, TTS model). Flash v2.5 speaks Hindi and English` });
@@ -177,8 +191,8 @@ export class VoiceAgents {
 
   /**
    * Points the agent at this bot: stores `botKey` (a new Live key) as a workspace secret, then sets
-   * Custom LLM (URL, model id, that secret), the call id prompt line, our First message, no backup LLM and
-   * no speculative turn. The voice and its model are never changed.
+   * Custom LLM (URL, model id, that secret), the call id prompt line, our First message, no backup LLM,
+   * a 10 s LLM wait and no speculative turn. The voice and its model are never changed.
    */
   async setup(agentId: string, e: AgentExpect, botKey: string): Promise<{ ok: true } | { ok: false; error: string }> {
     const headers = { "xi-api-key": this.key() ?? "", "Content-Type": "application/json" };
@@ -201,6 +215,8 @@ export class VoiceAgents {
               llm: "custom-llm",
               custom_llm: { url: `${e.origin}${voiceLlmPath(e.slug)}`, model_id: e.modelId, api_key: { secret_id: secretId } },
               backup_llm_config: { preference: "disabled" },
+              // ElevenLabs' 4 s default is shorter than a slow first answer; it then retries and the call stalls.
+              cascade_timeout_seconds: LLM_WAIT_SECONDS,
             },
           },
           // A speculative turn runs this bot for words the buyer hasn't finished; the real turn then waits.

@@ -91,6 +91,25 @@ export const VOICE_NOTE = voiceRules();
 /** The listed prices of the catalogue entries this chat has seen: the only amounts a voice reply may say. */
 export const listedPrices = (session: Session): string[] => [...session.seenCatalogue.values()].map((e) => e.price_text ?? "").filter(Boolean);
 
+/**
+ * Writes the prompt cache a call's turns read (the voice tools + the seller's system prompt), so the buyer's
+ * first spoken turn doesn't pay the cold write (6 s on a 48k-token prompt). `max_tokens: 0` runs only the
+ * prefill: nothing is generated or billed as output. Same model, tools, system and effort as `runTurn`'s
+ * rounds, with the breakpoint on the system prompt (not on the placeholder message), or the turn won't hit it.
+ */
+export async function warmCache(client: Anthropic, systemPrompt: string, model = config.BOT_MODEL): Promise<{ cacheRead: number; cacheWrite: number }> {
+  const r = await client.beta.messages.create({
+    model,
+    max_tokens: 0,
+    system: [{ type: "text", text: systemPrompt, cache_control: { type: "ephemeral" } }],
+    messages: [{ role: "user", content: "warmup" }],
+    tools: voiceToolDefinitions,
+    tool_choice: { type: "auto" },
+    output_config: { effort: config.BOT_EFFORT },
+  });
+  return { cacheRead: r.usage.cache_read_input_tokens ?? 0, cacheWrite: r.usage.cache_creation_input_tokens ?? 0 };
+}
+
 export const FALLBACK_REPLY =
   "Sorry, I'm having trouble answering right now. You can leave your mobile number and our team will get back to you.";
 const REFUSAL_REPLY = "Sorry, I can't help with that here. I'm happy to help with any of our products or pass your enquiry to our team.";

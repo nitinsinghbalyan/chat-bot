@@ -20,10 +20,15 @@ type Block = { type: "text"; text: string } | { type: "tool_use"; id: string; na
 type Scripted = { content: Block[]; stop_reason: string; delayMs?: number };
 
 /** Fake Claude: replays scripted turns (optionally after a delay) and records every request. */
-function fakeClaude(script: Scripted[], requests: any[]) {
+function fakeClaude(script: Scripted[], requests: any[], warms: any[] = []) {
   return {
     beta: {
       messages: {
+        // The cache warm-up at call start (max_tokens 0: nothing generated).
+        async create(params: any) {
+          warms.push(structuredClone(params));
+          return { content: [], stop_reason: "max_tokens", usage: { input_tokens: 10, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 48000 } };
+        },
         stream(params: any) {
           requests.push(structuredClone(params));
           const next = script.shift() ?? { content: [{ type: "text", text: "OK." }], stop_reason: "end_turn" };
@@ -148,6 +153,7 @@ describe("the voice channel", () => {
   const live = generateBotKey();
   const other = generateBotKey();
   const requests: any[] = [];
+  const warms: any[] = [];
   const script: Scripted[] = [];
   const signedUrlCalls: Array<{ url: string; key: string | null }> = [];
   let base = "";
@@ -168,7 +174,7 @@ describe("the voice channel", () => {
       signedUrlCalls.push({ url: String(url), key: new Headers(init?.headers).get("xi-api-key") });
       return new Response(JSON.stringify({ signed_url: "wss://api.elevenlabs.io/v1/convai/conversation?agent_id=agent_x&conversation_signature=sig" }), { status: 200 });
     }) as typeof fetch;
-    const app = createApp({ client: fakeClaude(script, requests), sellers, sessions: new SessionStore(db), db, allowedOrigins: [], adminPassword: PASSWORD, voiceFetch, elevenLabsApiKey: "el-test-key", voiceFillerAfterMs: 30 });
+    const app = createApp({ client: fakeClaude(script, requests, warms), sellers, sessions: new SessionStore(db), db, allowedOrigins: [], adminPassword: PASSWORD, voiceFetch, elevenLabsApiKey: "el-test-key", voiceFillerAfterMs: 30 });
     const server = app.listen(0);
     await new Promise((r) => server.once("listening", r));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -312,7 +318,7 @@ describe("the voice channel", () => {
     const call = new FakeElevenLabs(completions(), live.key, "sess-voice-000000008");
     script.push({ ...text("Kaunsa press brake chahiye?"), delayMs: 200 });
     const r = await call.turn("Namaste, mujhe press brake chahiye");
-    expect(r.deltas[0]).toBe("Ji. ");
+    expect(r.deltas[0]).toBe("Ji, ek second. ");
   });
 
   it("answers the same words said again in a new turn (a second 'haan'), and replays only a retry", async () => {
@@ -333,8 +339,8 @@ describe("the voice channel", () => {
     const call = new FakeElevenLabs(completions(), live.key, "sess-voice-000000005");
     script.push({ ...text("Please tell me your mobile number."), delayMs: 200 });
     const r = await call.turn("hello there");
-    expect(r.deltas[0]).toBe("Okay. ");
-    expect(r.reply).toBe("Okay. Please tell me your mobile number.");
+    expect(r.deltas[0]).toBe("Sure, one moment. ");
+    expect(r.reply).toBe("Sure, one moment. Please tell me your mobile number.");
   });
 
   it("never greets again mid-call when ElevenLabs asks without new words (a silence or a timeout)", async () => {
@@ -380,6 +386,14 @@ describe("the voice channel", () => {
     expect(body.signedUrl).toMatch(/^wss:\/\/api\.elevenlabs\.io\//);
     expect(body.sessionId).toMatch(/^[A-Za-z0-9_-]{24}$/);
     expect(signedUrlCalls.at(-1)).toEqual({ url: "https://api.elevenlabs.io/v1/convai/conversation/get-signed-url?agent_id=agent_x", key: "el-test-key" });
+    // The call's prompt cache is written while the agent says its first message: once, with nothing generated.
+    await vi.waitFor(() => expect(warms).toHaveLength(1));
+    expect(warms[0]).toMatchObject({ max_tokens: 0, messages: [{ role: "user", content: "warmup" }] });
+    expect(warms[0].cache_control).toBeUndefined();
+    // A second call within minutes finds the cache still warm.
+    await fetch(`${base}/api/voice/${ALPHA}/session`, { method: "POST" });
+    await new Promise((res) => setTimeout(res, 50));
+    expect(warms).toHaveLength(1);
     // A call that ElevenLabs ended is reported to the log.
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const ended = await fetch(`${base}/api/voice/${ALPHA}/ended`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason: "error", closeCode: 1008, closeReason: "Override not allowed\nx" }) });
@@ -390,6 +404,21 @@ describe("the voice channel", () => {
     const sdk = await fetch(`${base}/vendor/elevenlabs-client.js`);
     expect(sdk.status).toBe(200);
     expect((await sdk.text()).slice(0, 40)).toContain("ElevenLabsClient");
+  });
+
+  it("warms exactly the prefix a call's turn reads (same model, tools, system and effort)", async () => {
+    // The warm-up from the call started above, against a real turn's first round.
+    expect(warms.length).toBeGreaterThan(0);
+    const call = new FakeElevenLabs(completions(), live.key, "sess-voice-000000009");
+    script.push(text("Which press brake do you need?"));
+    await call.turn("I need a press brake");
+    const turn = requests.at(-1);
+    const warm = warms[0];
+    expect(warm.model).toBe(turn.model);
+    expect(warm.system).toEqual(turn.system);
+    expect(warm.tools).toEqual(turn.tools);
+    expect(warm.output_config).toEqual(turn.output_config);
+    expect(warm.tool_choice).toEqual(turn.tool_choice);
   });
 
   it("runs a call inside the widget's chat: same session and history, a typed mobile without OTP dropped, back to chat rules after", async () => {

@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type Anthropic from "@anthropic-ai/sdk";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { runTurn, type TurnResult } from "./claude.js";
+import { runTurn, warmCache, type TurnResult } from "./claude.js";
 import { engineSetting, isReplyEngine, runJevTurn, type ReplyEngine } from "./jevEngine.js";
 import { mountVoice, voiceAgentSetting, voicePriceSetting } from "./voice.js";
 import { VoiceAgents } from "./voiceAgent.js";
@@ -117,7 +117,7 @@ export function createApp(deps: AppDeps) {
   // Chat requests are small; the admin KB upload has its own, larger limit.
   // The voice channel's Custom LLM gets the whole call each turn, so it parses its own, larger body first.
   const voiceAgents = new VoiceAgents({ fetch: deps.voiceFetch, apiKey: deps.elevenLabsApiKey });
-  mountVoice(app, { sellers, db, sessions, chatTurn, apiCaller: (req, res) => apiCaller(req, res), originAllowed: (req, seller) => originAllowed(req, seller), fetch: deps.voiceFetch, apiKey: deps.elevenLabsApiKey, fillerAfterMs: deps.voiceFillerAfterMs, uiWaitMs: deps.voiceUiWaitMs, metricsAfterMs: deps.voiceMetricsAfterMs, agents: voiceAgents });
+  mountVoice(app, { sellers, db, sessions, chatTurn, apiCaller: (req, res) => apiCaller(req, res), originAllowed: (req, seller) => originAllowed(req, seller), fetch: deps.voiceFetch, apiKey: deps.elevenLabsApiKey, fillerAfterMs: deps.voiceFillerAfterMs, uiWaitMs: deps.voiceUiWaitMs, metricsAfterMs: deps.voiceMetricsAfterMs, agents: voiceAgents, warm: async (seller) => (engineFor(seller) === "haiku" ? warmCache(deps.client, seller.systemPrompt) : null) });
   app.use("/api", express.json({ limit: "16kb" }));
 
   const sameHost = (req: Request, url: string | undefined): boolean => {

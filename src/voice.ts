@@ -93,7 +93,23 @@ export interface VoiceDeps {
   metricsAfterMs?: number;
   /** How long `/ui?after=` waits for a newer turn (default 15 s). */
   uiWaitMs?: number;
+  /**
+   * Writes the prompt cache a call's turns read (`warmCache`), started when a call starts so the buyer's
+   * first turn doesn't wait on a cold 48k-token write. Resolves with the tokens written, or null when this
+   * seller's turns don't use it (Jev engine).
+   */
+  warm?: (seller: SellerContext) => Promise<{ cacheRead: number; cacheWrite: number } | null>;
 }
+
+/** What the bot says when its first words are slow: short sentences, varied per turn. */
+const FILLERS = { hinglish: ["Ji, ek second. ", "Ji, dekhta hoon. ", "Achha, ek pal. "], english: ["Sure, one moment. ", "Okay, let me check. ", "Right, one second. "] };
+export const fillerFor = (hinglish: boolean, turn: number): string => {
+  const list = hinglish ? FILLERS.hinglish : FILLERS.english;
+  return list[Math.abs(turn) % list.length];
+};
+
+/** A warm cache lives 5 minutes; a newer call within 4 finds it still warm (each turn also refreshes it). */
+const WARM_EVERY_MS = 4 * 60 * 1000;
 
 const VOICE_SESSION_RE = /^[A-Za-z0-9_-]{16,64}$/;
 /** An ElevenLabs conversation id (the widget sends it when a call ends). */
@@ -467,8 +483,9 @@ export function mountVoice(app: Express, d: VoiceDeps) {
       let started = false;
       const filler = setTimeout(() => {
         if (!started && out) {
-          // A whole sentence: the voice speaks it at once (it waits for a sentence to end).
-          out.text(hinglish ? "Ji. " : "Okay. ");
+          // A real sentence: the voice speaks it at once, and ElevenLabs counts it as the reply starting
+          // (a bare "Ji." didn't: it gave up on the turn at 5.3 s). Varied so a call doesn't repeat one phrase.
+          out.text(fillerFor(hinglish, userCount - 1));
           at.filler = Date.now() - arrived;
         }
       }, d.fillerAfterMs ?? 900);
@@ -566,6 +583,26 @@ export function mountVoice(app: Express, d: VoiceDeps) {
     res.json({ enabled: enabled(seller), name: seller.config.name, color: seller.config.color });
   });
 
+  // While the agent says its first message (3–5 s), write the prompt cache the first turn reads. Not awaited.
+  const warmedAt = new Map<string, number>();
+  const warmFor = (seller: SellerContext) => {
+    if (!d.warm) return;
+    const slug = seller.config.slug;
+    const now = Date.now();
+    if (now - (warmedAt.get(slug) ?? 0) < WARM_EVERY_MS) return;
+    warmedAt.set(slug, now);
+    const started = now;
+    void d
+      .warm(seller)
+      .then((r) => {
+        if (r) console.log(`[voice] cache warmed for ${slug} in ${((Date.now() - started) / 1000).toFixed(1)}s (${Math.round(r.cacheRead / 1000)}k read, ${Math.round(r.cacheWrite / 1000)}k written)`);
+      })
+      .catch((err) => {
+        warmedAt.delete(slug);
+        console.warn(`[voice] cache warm for ${slug} failed: ${(err as Error).message?.slice(0, 200)}`);
+      });
+  };
+
   app.post("/api/voice/:seller/session", express.json({ limit: "2kb" }), async (req, res) => {
     const seller = sellerFor(req, res);
     if (!seller) return;
@@ -594,6 +631,7 @@ export function mountVoice(app: Express, d: VoiceDeps) {
       }
       res.setHeader("Cache-Control", "no-store");
       res.json({ signedUrl: j.signed_url, sessionId: callId });
+      warmFor(seller);
       // Not awaited, never blocks a call: an agent on its own LLM answers with its own prompt, not this bot.
       const slug = seller.config.slug;
       void d.agents
