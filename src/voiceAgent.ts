@@ -57,7 +57,8 @@ interface AgentBody {
 }
 
 /** ElevenLabs voice models that start speaking fastest (the others take noticeably longer per reply). */
-const FAST_TTS = /^eleven_(flash|turbo)_/;
+/** Voice models that start speaking quickly (v3 conversational measured 0.12 s to first audio on a call). */
+const FAST_TTS = /^eleven_(flash|turbo)_|^eleven_v3_conversational/;
 
 /** The Custom LLM path for a seller (ElevenLabs appends /chat/completions; the form without /v1 works too). */
 export const voiceLlmPath = (slug: string) => `/api/v1/bots/${slug}/voice/v1`;

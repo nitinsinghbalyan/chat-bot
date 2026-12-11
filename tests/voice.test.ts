@@ -112,7 +112,7 @@ describe("voice helpers", () => {
     expect(voiceSessionId({ messages: [{ role: "user", content: "Call id: abcdefghijklmnop12" }] })).toBe("");
   });
   it("asks the open question again when the buyer goes quiet", () => {
-    expect(nudge("Sure. Which press brake do you need? You can say CNC press brake or NC press brake.", false)).toBe("I'm still here. Which press brake do you need?");
+    expect(nudge("Sure. Which press brake do you need? CNC press brake or NC press brake?", false)).toBe("I'm still here. Which press brake do you need? CNC press brake or NC press brake?");
     expect(nudge("Theek hai. Kitne pieces chahiye?", true)).toBe("Ji, boliye. Kitne pieces chahiye?");
     expect(nudge("Thank you.", false)).toBe("I'm still here. Please go ahead.");
     expect(nudge("", true)).toBe("Ji, boliye.");
@@ -137,9 +137,9 @@ describe("voice helpers", () => {
     expect(forSpeech("OTP sent to xxxxxx3210. **Please** say it.")).toBe("OTP sent to the number ending 3210. Please say it.");
     expect(forSpeech("We've sent an OTP to xxxxxx3210. Please type it here.")).toBe("We've sent an OTP to the number ending 3210. Please say it.");
     expect(forSpeech("Army Mug & Mess Tray · Steel Thali")).toBe("Army Mug and Mess Tray, Steel Thali");
-    expect(spokenOptions("Which control type?", ["NC", "CNC"], false)).toBe("You can say NC or CNC.");
+    expect(spokenOptions("Which control type?", ["NC", "CNC"], false)).toBe("NC or CNC?");
     expect(spokenOptions("NC or CNC?", ["NC", "CNC"], false)).toBe("");
-    expect(spokenOptions("Kaunsa?", ["NC", "CNC", "Servo"], true)).toBe("Aap bol sakte hain: NC, CNC ya Servo.");
+    expect(spokenOptions("Kaunsa?", ["NC", "CNC", "Servo"], true)).toBe("NC, CNC ya Servo?");
   });
 });
 
@@ -214,13 +214,13 @@ describe("the voice channel", () => {
     const tools = requests.at(-1).tools.map((t: { name: string }) => t.name);
     expect(tools).toContain("save_mobile");
     expect(tools).not.toContain("send_otp");
-    expect(r.reply).toBe("Sure. Which press brake do you need? You can say CNC press brake or NC press brake.");
+    expect(r.reply).toBe("Sure. Which press brake do you need? CNC press brake or NC press brake?");
 
     // ElevenLabs sends the same turn again: the same reply, and no new model call.
     const before = requests.length;
     call.messages.pop();
     r = await call.turn(undefined);
-    expect(r.reply).toBe("Sure. Which press brake do you need? You can say CNC press brake or NC press brake.");
+    expect(r.reply).toBe("Sure. Which press brake do you need? CNC press brake or NC press brake?");
     expect(requests.length).toBe(before);
 
     // The chat shows the same buttons; nothing is saved before the mobile.
@@ -312,7 +312,7 @@ describe("the voice channel", () => {
     const call = new FakeElevenLabs(completions(), live.key, "sess-voice-000000008");
     script.push({ ...text("Kaunsa press brake chahiye?"), delayMs: 200 });
     const r = await call.turn("Namaste, mujhe press brake chahiye");
-    expect(r.deltas[0]).toBe("Ji... ");
+    expect(r.deltas[0]).toBe("Ji. ");
   });
 
   it("answers the same words said again in a new turn (a second 'haan'), and replays only a retry", async () => {
@@ -333,8 +333,8 @@ describe("the voice channel", () => {
     const call = new FakeElevenLabs(completions(), live.key, "sess-voice-000000005");
     script.push({ ...text("Please tell me your mobile number."), delayMs: 200 });
     const r = await call.turn("hello there");
-    expect(r.deltas[0]).toBe("Okay... ");
-    expect(r.reply).toBe("Okay... Please tell me your mobile number.");
+    expect(r.deltas[0]).toBe("Okay. ");
+    expect(r.reply).toBe("Okay. Please tell me your mobile number.");
   });
 
   it("never greets again mid-call when ElevenLabs asks without new words (a silence or a timeout)", async () => {
@@ -345,13 +345,13 @@ describe("the voice channel", () => {
     const before = requests.length;
     // The buyer says nothing: ElevenLabs asks again with the agent's turn last.
     const r = await call.turn(undefined);
-    expect(r.reply).toBe("I'm still here. Which press brake do you need?");
+    expect(r.reply).toBe("I'm still here. Which press brake do you need? CNC press brake or NC press brake?");
     expect(r.reply).not.toContain("Namaste");
     expect(requests.length).toBe(before);
     // A silence written as "..." is no answer either: the same question again, no model call.
     call.messages.push({ role: "user", content: "..." });
     const dots = await call.turn(undefined);
-    expect(dots.reply).toBe("I'm still here. Which press brake do you need?");
+    expect(dots.reply).toBe("I'm still here. Which press brake do you need? CNC press brake or NC press brake?");
     expect(requests.length).toBe(before);
     // The turn's buttons are still the open question's, and say which words they answered.
     const ui = (await (await fetch(`${base}/api/voice/${ALPHA}/ui?sessionId=sess-voice-0000000silent`)).json()).ui;
@@ -410,7 +410,7 @@ describe("the voice channel", () => {
     call.messages[0].content = `Sales assistant for Alpha Presses. Call id: ${callId}`;
     script.push(tool("show_options", { options: ["CNC press brake", "NC press brake"] }, "Which press brake do you need?"));
     const r = await call.turn("I need a press brake");
-    expect(r.reply).toBe("Which press brake do you need? You can say CNC press brake or NC press brake.");
+    expect(r.reply).toBe("Which press brake do you need? CNC press brake or NC press brake?");
     // The bot saw the chat before the call (same session), with the call rules on.
     const sent = JSON.stringify(requests.at(-1).messages);
     expect(sent).toContain("I've sent an OTP to your mobile.");
