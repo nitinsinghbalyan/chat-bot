@@ -853,6 +853,12 @@
                 if (!hasWords(p.message)) return;
                 // A tapped button or typed words already shown (the call may echo them back as a transcript).
                 if (me.lastSent && sameWords(me.lastSent.text, p.message) && Date.now() - me.lastSent.at < 8000) return void (me.lastSent = null);
+                // Words the turn already answered, transcribed late (shown with the turn, in order).
+                if (lateEcho(me, p.message)) return;
+                // The reply already started (no interruption): this is the turn's own words, transcribed
+                // late. Shown before the reply, without stopping it.
+                var speaking = stage.mode === "speaking" && (me.pending || (me.turnEntry && me.turnEl ? { el: me.turnEl, entry: me.turnEntry } : null));
+                if (speaking) return void heardBefore(me, p.message, speaking);
                 heard(me, p.message);
               } else agentSaid(me, p.message);
             },
@@ -1122,8 +1128,10 @@
     if (picked && prev && prev.who === "bot" && prev.chips) prev.picked = picked;
     state.chips = null;
     var spoken = !tapped && !typed;
-    addMsg("me", text, spoken);
-    state.history.push(spoken ? { who: "me", text: text, voice: true } : { who: "me", text: text });
+    var mine = spoken ? { who: "me", text: text, voice: true } : { who: "me", text: text };
+    Object.defineProperty(mine, "el", { value: addMsg("me", text, spoken), enumerable: false, writable: true });
+    state.history.push(mine);
+    me.turnHeard = null;
     me.pending = null;
     me.skipAgentUntil = 0;
     me.turnAnswered = true;
@@ -1154,6 +1162,8 @@
   /** What the agent said, as the call transcribed it: shown at once, replaced by the written reply when its turn's details arrive. */
   function agentSaid(me, text) {
     if (current !== me.slug) return;
+    // Only the short "Ji." / "Okay." said while a reply was on its way (the buyer went on talking): not a reply.
+    if (/^\s*(ji|okay|ok)[.…\s]*$/i.test(text)) return;
     if (call === me) captionAgent(text);
     if (me.skipAgentUntil && Date.now() < me.skipAgentUntil) {
       // This turn's written reply is already in the thread.
@@ -1164,6 +1174,68 @@
     var el = addMsg("bot", text);
     state.history.push(entry);
     me.pending = { el: el, entry: entry };
+    persist();
+  }
+  /** The buyer's words for a turn are the server's `heard`; a transcript that repeats them shortly after is dropped. */
+  function contains(all, part) {
+    var a = " " + wordsOf(all) + " ";
+    var b = wordsOf(part);
+    return !!b && a.indexOf(" " + b + " ") >= 0;
+  }
+  function lateEcho(me, text) {
+    return !!(me.turnHeard && Date.now() - me.turnHeardAt < 8000 && contains(me.turnHeard, text));
+  }
+  /**
+   * One buyer bubble per call turn, right before the turn's reply, with the words the server heard: a
+   * transcript that came after the reply started, or in two pieces (a pause), is merged and moved there.
+   */
+  function placeHeard(me, heardText, entry) {
+    if (!heardText || !entry) return;
+    var h = state.history;
+    var at = h.indexOf(entry);
+    if (at < 0) return;
+    var from = at;
+    while (from > 0 && h[from - 1].who !== "bot") from--;
+    var mine = [];
+    for (var i = from; i < h.length; i++) {
+      if (i === at || h[i].who !== "me") continue;
+      if (i > at && !(h[i].voice && contains(heardText, h[i].text))) continue;
+      // Typed or tapped words are shown as sent: leave the turn as it is.
+      if (!h[i].voice) return;
+      mine.push(h[i]);
+    }
+    // The pieces as shown, joined; the server's words when they say more (a piece not transcribed yet).
+    var joined = mine.map(function (m) { return m.text; }).join(" ");
+    var text = !joined ? heardText : contains(joined, heardText) || !contains(heardText, joined) ? joined : heardText;
+    var ok = mine.length === 1 && h.indexOf(mine[0]) === at - 1 && mine[0].text === text;
+    me.turnHeard = text;
+    me.turnHeardAt = Date.now();
+    if (ok) return;
+    mine.forEach(function (m) {
+      h.splice(h.indexOf(m), 1);
+      if (m.el && m.el.parentNode) m.el.parentNode.removeChild(m.el);
+    });
+    var one = { who: "me", text: text, voice: true };
+    h.splice(h.indexOf(entry), 0, one);
+    var el = document.createElement("div");
+    el.className = "m me";
+    el.innerHTML = linkify(text) + VOICE_TAG;
+    if (me.turnEl && me.turnEl.parentNode === log) log.insertBefore(el, me.turnEl);
+    else log.appendChild(el);
+    Object.defineProperty(one, "el", { value: el, enumerable: false, writable: true });
+  }
+  function heardBefore(me, text, pending) {
+    if (current !== me.slug) return;
+    var mine = { who: "me", text: text, voice: true };
+    var el = document.createElement("div");
+    el.className = "m me";
+    el.innerHTML = linkify(text) + VOICE_TAG;
+    if (pending.el && pending.el.parentNode === log) log.insertBefore(el, pending.el);
+    else log.appendChild(el);
+    Object.defineProperty(mine, "el", { value: el, enumerable: false, writable: true });
+    var i = state.history.indexOf(pending.entry);
+    state.history.splice(i < 0 ? state.history.length : i, 0, mine);
+    me.heardLog = (me.heardLog || []).concat(wordsOf(text)).slice(-6);
     persist();
   }
   /** A turn's details from the server, if newer than what the page has. */
@@ -1245,6 +1317,8 @@
     }
     if (!update) me.turnAnswered = false;
     me.turnEntry = entry;
+    // The buyer's words for this turn, once, right before the reply.
+    if (ui.heard) placeHeard(me, ui.heard, entry);
     // The caption is what the call says (captionAgent); the written reply only goes to the thread.
     var where = {};
     if (ui.cards && ui.cards.length) {

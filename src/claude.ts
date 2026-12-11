@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { Catalogue } from "./catalogue.js";
 import { formatCatalogueHits } from "./catalogue.js";
 import { formatFaqHits, type FaqIndex } from "./faq.js";
-import { currentPlan, markAsked, specQuestionsText, updateCategory, type IsqSource } from "./isqTracker.js";
+import { currentPlan, isqForOptions, markAsked, specQuestionsText, updateCategory, type IsqSource } from "./isqTracker.js";
 import { config } from "./config.js";
 import type { CatalogueEntry } from "./crawler.js";
 import { OutputFilter, REPLACEMENTS, type Intervention } from "./guardrails.js";
@@ -12,6 +12,7 @@ import type { JevService } from "./jev.js";
 import type { CallRecord, ProductPicks } from "./productPick.js";
 import type { Session } from "./session.js";
 import type { MediaCard } from "./media.js";
+import { asksContact, soundsHindi, specQuestion } from "./voiceWords.js";
 import { describeLeadStatus, executeTool, toolDefinitions, voiceToolDefinitions, type EnquirySummary, type LeadSink, type MediaSharer, type PreviousLead, type QuoteMaker } from "./tools.js";
 import { costDetails, noTracing, OTP_MASK, usageDetails, type Observation, type TraceSink } from "./tracing.js";
 
@@ -376,7 +377,7 @@ export async function runTurn(
         const savedBefore = session.lead.saved ?? session.lead.stage === "captured";
         const tool = trace.start(tu.name, "tool", { input: tu.name === "verify_otp" ? { otp: OTP_MASK } : tu.input });
         // save_lead also sets the chat's product from the named one and marks the questions it answers (tools.ts).
-        const r = executeTool(session, tu.name, tu.input, {
+        let r = executeTool(session, tu.name, tu.input, {
           saveLead: deps.saveLead,
           pageUrl: opts.pageUrl,
           shareMedia: deps.shareMedia,
@@ -386,10 +387,26 @@ export async function runTurn(
           sayPrices,
           makeQuote: deps.makeQuote,
         });
-        if (r.ui?.chips) {
-          chips = r.ui.chips;
-          markAsked(session.lead, plan(), r.ui.chips);
-          if (!r.isError) cb.onChips?.(r.ui.chips);
+        if (r.ui?.chips && !r.isError) {
+          const isq = isqForOptions(plan(), r.ui.chips);
+          // On a call, buttons go only with a question about them: not while the reply asks for the
+          // name or number, nor before the name is known (the spec questions come after it). Not shown,
+          // so not marked asked: the next turn still asks it.
+          if (opts.voice && (asksContact(shown) || (!shown.trim() && !session.lead.name))) {
+            r = { content: "Not shown: buttons never go with a name or number question, and the specification questions come after the name and the product. Ask your question now, in words, with no buttons.", isError: true };
+          } else {
+            chips = r.ui.chips;
+            // The model showed a spec's buttons but wrote no question: the call asks it itself, by the spec's
+            // name with its options, so the options are never said on their own and no other model call is
+            // needed. Other buttons (time frame, "All correct") wait for the model's own words.
+            if (opts.voice && !shown.trim() && isq) {
+              const lang = session.lead.details?.language ?? session.lead.language;
+              const hinglish = lang ? lang === "hinglish" || lang === "hindi" : soundsHindi(buyerText);
+              emit(specQuestion(isq.question, r.ui.chips, hinglish));
+            }
+            if (isq) r = { ...r, content: `${r.content} (Asked: ${isq.question}: ${r.ui.chips.join(", ")}.)` };
+            cb.onChips?.(r.ui!.chips!);
+          }
         }
         if (r.ui?.summary) summary = r.ui.summary;
         // save_mobile on a call: the reply may read the buyer's own number back.
@@ -444,6 +461,9 @@ export async function runTurn(
     (deps.logGuardrail ?? ((id, iv) => console.warn(`[guardrail] ${id}`, iv.map((i) => i.rule).join(","))))(session.id, filter.interventions);
   }
   const askFor = askForAfterTurn(session, shown);
+  // The question the buttons belong to counts as asked only when they stay (not with a name, number or OTP question).
+  if (chips.length && !askFor && !(opts.voice && asksContact(shown))) markAsked(session.lead, plan(), chips);
+  else if (opts.voice && asksContact(shown)) chips = [];
   // Buttons only make sense when the buyer isn't being asked for a mobile number, OTP or name.
   const used = plan();
   const isq = used ? { category: used.category, source: used.source, ...(used.mcat ? { mcat: used.mcat } : {}), ...(used.mcatId ? { mcatId: used.mcatId } : {}) } : undefined;

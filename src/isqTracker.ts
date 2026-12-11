@@ -130,17 +130,23 @@ export function updateCategory(
   return setPlace(lead, src, next);
 }
 
+/** The plan's ISQ whose options best match these reply buttons, or null. */
+export function isqForOptions(plan: IsqPlan | null, options: string[]): IsqPlan["isqs"][number] | null {
+  if (!plan) return null;
+  const shown = new Set(options.map((o) => o.toLowerCase()));
+  let best: { isq: IsqPlan["isqs"][number]; n: number } | null = null;
+  for (const isq of plan.isqs) {
+    const n = isq.options.filter((o) => shown.has(o.toLowerCase())).length;
+    if (n && (!best || n > best.n)) best = { isq, n };
+  }
+  return best?.isq ?? null;
+}
+
 /** Marks the ISQ whose options best match the reply buttons just shown as asked. */
 export function markAsked(lead: LeadState, plan: IsqPlan | null, options: string[]) {
   lead.lastOptions = options;
-  if (!plan) return;
-  const shown = new Set(options.map((o) => o.toLowerCase()));
-  let best: { q: string; n: number } | null = null;
-  for (const isq of plan.isqs) {
-    const n = isq.options.filter((o) => shown.has(o.toLowerCase())).length;
-    if (n && (!best || n > best.n)) best = { q: isq.question, n };
-  }
-  if (best && !(lead.askedIsqs ?? []).includes(best.q)) lead.askedIsqs = [...(lead.askedIsqs ?? []), best.q];
+  const q = isqForOptions(plan, options)?.question;
+  if (q && !(lead.askedIsqs ?? []).includes(q)) lead.askedIsqs = [...(lead.askedIsqs ?? []), q];
 }
 
 /** Marks ISQs answered through save_lead's specs (by label: the same name, or one containing it, "Form" for "Physical Form"). */

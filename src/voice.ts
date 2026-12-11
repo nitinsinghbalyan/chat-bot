@@ -27,6 +27,9 @@ import { checkInput, RateLimiter } from "./guardrails.js";
 import type { SellerContext, SellerRegistry } from "./sellers.js";
 import type { Session, SessionStore } from "./session.js";
 import { type AgentExpect, VoiceAgents } from "./voiceAgent.js";
+import { asksContact, lastQuestion, optionsPhrase, soundsHindi } from "./voiceWords.js";
+
+export { lastQuestion, soundsHindi };
 
 /** The settings key of a seller's ElevenLabs agent id. */
 export const voiceAgentSetting = (slug: string) => `voice_agent:${slug}`;
@@ -190,15 +193,14 @@ export function forSpeech(text: string): string {
     .replace(/\s&\s/g, " and ");
 }
 
-/** "You can say A, B or C." for the buttons of a question, unless the reply already names them all. */
+/** The buttons of a question as the end of it ("202 ya SS 202?"), unless the question already names them. */
 export function spokenOptions(reply: string, chips: string[], hinglish: boolean): string {
   if (!chips.length) return "";
   const said = reply.toLowerCase();
-  if (chips.every((c) => said.includes(c.toLowerCase()))) return "";
-  const list = chips.slice(0, 5);
-  const words = list.length === 1 ? list[0]! : `${list.slice(0, -1).join(", ")} ${hinglish ? "ya" : "or"} ${list.at(-1)}`;
-  const more = chips.length > 5 ? (hinglish ? ", ya kuch aur" : ", or another") : "";
-  return hinglish ? `Aap bol sakte hain: ${words}${more}.` : `You can say ${words}${more}.`;
+  // The question already names its options ("Kaun sa grade chahiye, 202 ya SS 202?").
+  const named = chips.length > 4 ? chips.slice(0, 3) : chips;
+  if (named.every((c) => said.includes(c.toLowerCase()))) return "";
+  return optionsPhrase(chips, hinglish);
 }
 
 /** The buyer's newest words: the user messages after the last assistant message. */
@@ -220,22 +222,10 @@ function trailingUserText(messages: unknown): string {
   return out.join(" ").slice(0, 1000);
 }
 
-const HINDI_WORDS = /\b(mujhe|muje|chahiye|chaiye|kya|hai|hain|nahi|nahin|haan|haa|ji|aap|aapka|aapki|kitna|kitne|kitni|kaise|kab|kahan|mera|meri|hamein|humko|namaste|namaskar|bhai|bhaiya|wala|wali|dijiye|batao|bataiye|chalega|theek|accha|acha)\b/gi;
-
-/** True when the words look like Hindi: Devanagari, or two or more common Hinglish words. */
-export function soundsHindi(text: string): boolean {
-  if (/[\u0900-\u097F]/.test(text)) return true;
-  return (text.match(HINDI_WORDS) ?? []).length >= 2;
-}
-
 /**
  * What to say when the call asks for a reply without new words from the buyer (they went quiet):
  * the open question of the last reply again, after a short "still here".
  */
-/** The last question in a reply ("Kaunsi length chahiye?"), or "". */
-export function lastQuestion(reply: string): string {
-  return ((reply.match(/[^.?!]+[?]/g) ?? []).at(-1) ?? "").trim();
-}
 const qWords = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
 /**
@@ -260,6 +250,9 @@ export function nudge(lastReply: string, hinglish: boolean): string {
 /** Seconds with one decimal, for the timing log ("—" when it didn't happen). */
 const secs = (ms: number | null | undefined) => (ms === null || ms === undefined || !Number.isFinite(ms) ? "—" : `${(Math.max(0, ms) / 1000).toFixed(1)}s`);
 
+/** Tokens as "43k" (or "0"), for the timing log. */
+const kTok = (n: number | null | undefined) => (!n ? "0" : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+
 /** Where a call turn's time went, as one log line (no buyer words). */
 export function timingLine(slug: string, turn: number, t: { queued: number; firstOut?: number; filler?: number; firstWords?: number; options?: number; screen?: number; done: number }, calls: TurnResult["calls"] = []): string {
   const jev = calls.filter((c) => c.kind === "jev-pick");
@@ -267,7 +260,7 @@ export function timingLine(slug: string, turn: number, t: { queued: number; firs
   return [
     `[voice] timing ${slug} turn ${turn}: queued ${secs(t.queued)}`,
     jev.length ? `jev ${secs(jev[0]!.latencyMs)}` : "jev not waited for",
-    rounds.length ? `haiku ${rounds.map((r) => `r${r.round} first token ${secs(r.firstTokenMs)} of ${secs(r.latencyMs)}`).join(", ")}` : "no model call",
+    rounds.length ? `haiku ${rounds.map((r) => `r${r.round} first token ${secs(r.firstTokenMs)} of ${secs(r.latencyMs)} (cache ${kTok(r.cacheRead)} read, ${kTok(r.cacheWrite)} written)`).join(", ")}` : "no model call",
     `first words ${secs(t.firstWords)}${t.filler !== undefined ? ` (filler at ${secs(t.filler)})` : ""}`,
     `options ${secs(t.options)}`,
     `screen ${secs(t.screen)}`,
@@ -474,7 +467,8 @@ export function mountVoice(app: Express, d: VoiceDeps) {
       let started = false;
       const filler = setTimeout(() => {
         if (!started && out) {
-          out.text(hinglish ? "Ji... " : "Okay... ");
+          // A whole sentence: the voice speaks it at once (it waits for a sentence to end).
+          out.text(hinglish ? "Ji. " : "Okay. ");
           at.filler = Date.now() - arrived;
         }
       }, d.fillerAfterMs ?? 900);
@@ -498,8 +492,10 @@ export function mountVoice(app: Express, d: VoiceDeps) {
           },
           // The buttons, as soon as show_options ran: read out now (not after the turn's last model call)
           // and sent to the page, which shows them while they are spoken.
+          // Only with a question already spoken that doesn't ask for the name or number: options are
+          // never said on their own (the turn loop writes the question when the model gave none).
           onChips: (chips) => {
-            if (optionsSaid || !chips.length) return;
+            if (optionsSaid || !chips.length || !lastQuestion(written) || asksContact(written)) return;
             optionsSaid = true;
             const options = spokenOptions(written, chips, speaksHindi());
             if (options) {
@@ -513,14 +509,15 @@ export function mountVoice(app: Express, d: VoiceDeps) {
           },
         });
         clearTimeout(filler);
-        const options = optionsSaid ? "" : spokenOptions(result.text, result.askFor ? [] : result.chips, speaksHindi());
+        const asking = !!lastQuestion(result.text) && !asksContact(result.text);
+        const options = optionsSaid || !asking ? "" : spokenOptions(result.text, result.askFor ? [] : result.chips, speaksHindi());
         if (options) {
           say(`${sep()}${options}`);
           at.options = Date.now() - arrived;
         }
         const v = ((s.lead as { voice?: VoiceState }).voice ??= {});
         const prevUi = v.callId === given ? v.ui : undefined;
-        const chips = result.askFor ? [] : result.chips.length ? result.chips : carriedChips(prevUi, raw, result.text);
+        const chips = result.askFor || asksContact(result.text) ? [] : result.chips.length ? result.chips : carriedChips(prevUi, raw, result.text);
         v.callId = given;
         v.lastUserText = raw;
         v.lastUserCount = userCount;

@@ -145,14 +145,63 @@ describe("a call's buttons", () => {
     ctx.script.push({ content: [{ type: "text", text: "Theek hai. Kaunsi bending length chahiye?" }, use("save_lead", lead({ product: "CNC press brake" })), use("show_options", { options: ["2.5 m", "3 m", "4 m"] })], stop_reason: "tool_use" });
     const before = ctx.requests.length;
     const r = await turn(ctx.url, ctx.key, "sess-speed-0000000001", [{ role: "assistant", content: "Namaste!" }, { role: "user", content: "mujhe CNC press brake chahiye" }]);
-    expect(r.reply).toBe("Theek hai. Kaunsi bending length chahiye? Aap bol sakte hain: 2.5 m, 3 m ya 4 m.");
+    expect(r.reply).toBe("Theek hai. Kaunsi bending length chahiye? 2.5 m, 3 m ya 4 m?");
     // save_lead beside show_options used to cost a second model call before the options were said.
     expect(ctx.requests.length - before).toBe(1);
     const line = log.mock.calls.map((c) => String(c[0])).find((l) => l.startsWith("[voice] timing alpha-presses turn"));
-    expect(line).toMatch(/queued 0\.\ds · jev not waited for · haiku r1 first token \d\.\ds of \d\.\ds · first words \d\.\ds · options \d\.\ds · screen \d\.\ds · done \d\.\ds/);
+    expect(line).toMatch(/queued 0\.\ds · jev not waited for · haiku r1 first token \d\.\ds of \d\.\ds \(cache \d+k? read, \d+k? written\) · first words \d\.\ds · options \d\.\ds · screen \d\.\ds · done \d\.\ds/);
     // Never the buyer's words.
     expect(line).not.toContain("CNC");
     log.mockRestore();
+  });
+
+  it("never go with a name question, and the spec is still asked after it (as one question with its options)", async () => {
+    // The production call of Dec 11: the model showed a spec's buttons with no words while the name was
+    // still unknown; the options were said on their own, the buttons vanished and the spec was never asked.
+    const sid = "sess-speed-0000000009";
+    ctx.script.push(
+      { content: [use("save_mobile", { mobile: "9876543210" }), use("show_options", { options: ["CNC", "NC"] })], stop_reason: "tool_use" },
+      say("Shukriya. Aapka naam kya hai?"),
+    );
+    const before = ctx.requests.length;
+    const a = await turn(ctx.url, ctx.key, sid, [{ role: "assistant", content: "Namaste!" }, { role: "user", content: "mera number 9876543210 hai" }]);
+    expect(a.reply).toBe("Shukriya. Aapka naam kya hai?");
+    expect(a.reply).not.toContain("CNC");
+    const second = ctx.requests[before + 1];
+    const result = second.messages.at(-1).content.find((c: { type: string }) => c.type === "tool_result" && String(c.content).startsWith("Not shown"));
+    expect(result.is_error).toBe(true);
+    expect((await (await fetch(`${ctx.base}/api/voice/${ALPHA}/ui?sessionId=${sid}`)).json()).ui.chips).toEqual([]);
+
+    // Next turn: the name, then the buttons with no words again. The call asks the spec itself, by name,
+    // with its options, in one model call; the buttons reach the page and the spec counts as asked.
+    ctx.script.push({ content: [use("save_lead", lead({ name: "Nitin", product: "CNC Press Brake" })), use("show_options", { options: ["CNC", "NC"] })], stop_reason: "tool_use" });
+    const n = ctx.requests.length;
+    const b = await turn(ctx.url, ctx.key, sid, [
+      { role: "assistant", content: "Namaste!" },
+      { role: "user", content: "mera number 9876543210 hai" },
+      { role: "assistant", content: a.reply },
+      { role: "user", content: "mera naam Nitin hai, mujhe press brake chahiye" },
+    ]);
+    expect(b.reply).toBe("Aapko kaun sa control type chahiye: CNC ya NC?");
+    expect(ctx.requests.length - n).toBe(1);
+    expect((await (await fetch(`${ctx.base}/api/voice/${ALPHA}/ui?sessionId=${sid}`)).json()).ui.chips).toEqual(["CNC", "NC"]);
+    // The next turn's model sees what was asked.
+    ctx.script.push(say("Kitne pieces chahiye?"));
+    const m = ctx.requests.length;
+    await turn(ctx.url, ctx.key, sid, [{ role: "assistant", content: "Namaste!" }, { role: "user", content: "mera number 9876543210 hai" }, { role: "assistant", content: a.reply }, { role: "user", content: "mera naam Nitin hai, mujhe press brake chahiye" }, { role: "assistant", content: b.reply }, { role: "user", content: "CNC" }]);
+    expect(JSON.stringify(ctx.requests[m].messages)).toContain("(Asked: Control Type: CNC, NC.)");
+  });
+
+  it("leave other buttons with no words to the model's own question, then add the options to it", async () => {
+    const sid = "sess-speed-0000000010";
+    ctx.script.push(
+      { content: [use("save_lead", lead({ name: "Asha", product: "CNC Press Brake" })), use("show_options", { options: ["This week", "This month"] })], stop_reason: "tool_use" },
+      say("Kab tak chahiye?"),
+    );
+    const n = ctx.requests.length;
+    const r = await turn(ctx.url, ctx.key, sid, [{ role: "assistant", content: "Namaste!" }, { role: "user", content: "mera naam Asha hai, press brake chahiye" }]);
+    expect(ctx.requests.length - n).toBe(2);
+    expect(r.reply).toBe("Kab tak chahiye? This week ya This month?");
   });
 
   it("reach the page while the turn still runs, then the complete turn follows", async () => {
@@ -170,8 +219,8 @@ describe("a call's buttons", () => {
     expect(first.ui).toMatchObject({ turn: 1, seq: 2, partial: true, chips: ["2.5 m", "3 m"], reply: "Which bending length do you need?" });
     const r = await call;
     // The options were said right after the question, before the second model call's words.
-    expect(r.reply).toBe("Which bending length do you need? You can say 2.5 m or 3 m.\nYou can see it in the chat.");
-    const optionsAt = r.parts.find((p) => p.text.includes("You can say"))!.at;
+    expect(r.reply).toBe("Which bending length do you need? 2.5 m or 3 m?\nYou can see it in the chat.");
+    const optionsAt = r.parts.find((p) => p.text.includes("2.5 m or 3 m?"))!.at;
     const lastAt = r.parts.find((p) => p.text.includes("see it in the chat"))!.at;
     expect(lastAt - optionsAt).toBeGreaterThan(400);
     expect(firstAt).toBeLessThan(lastAt);
@@ -253,7 +302,7 @@ describe("timing log lines", () => {
         { kind: "jev-pick", model: "j", inputTokens: 1, outputTokens: 1, latencyMs: 640, costUsd: 0 },
         { kind: "reply", model: "h", round: 1, inputTokens: 1, outputTokens: 1, latencyMs: 1250, firstTokenMs: 810, costUsd: 0 },
       ]),
-    ).toBe("[voice] timing s turn 4: queued 0.0s · jev 0.6s · haiku r1 first token 0.8s of 1.3s · first words 0.9s (filler at 0.9s) · options 1.3s · screen 1.3s · done 1.3s");
+    ).toBe("[voice] timing s turn 4: queued 0.0s · jev 0.6s · haiku r1 first token 0.8s of 1.3s (cache 0 read, 0 written) · first words 0.9s (filler at 0.9s) · options 1.3s · screen 1.3s · done 1.3s");
     expect(callMetricsLine("s", { transcript: [] })).toBeNull();
     expect(callMetricsLine("s", null)).toBeNull();
   });
