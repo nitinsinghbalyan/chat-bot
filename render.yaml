@@ -1,4 +1,4 @@
-# Render Blueprint (paid alternative). Production moved to a free Oracle Cloud server in Nov 2026: see docs/DEPLOY_ORACLE.md.
+# Render Blueprint (paid). Production still runs here until Nitin confirms the move to the free Oracle Cloud server (docs/DEPLOY_ORACLE.md, prepared Nov 2026).
 # Render: New > Blueprint > pick this repo. Render reads this file and creates the service.
 services:
   - type: web
