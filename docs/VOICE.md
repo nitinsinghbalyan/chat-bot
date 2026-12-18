@@ -158,6 +158,8 @@ To turn calls off for a seller, clear the agent id and save.
 
 The Custom LLM endpoint is authenticated with the seller's own bot key, as the Bot API is. It allows 120 requests a minute per key; a call uses one request per buyer turn.
 
+**Calls don't start: "Key rejected"** (Dec 18). When ElevenLabs answers 401/403 to the server's key (it was deleted, regenerated, or has no Agents access), no call can start. Render logs `[voice] ElevenLabs rejected the server's API key …` once, the seller page's Voice card shows **Key rejected** with what to do, and `/health` has `voice.keyRejected: true`. To fix it, create a new key in ElevenLabs (Settings → API keys, with Agents / Conversational AI access) and replace `ELEVENLABS_API_KEY` on Render. The warning clears on the next successful call start or Agent check. The agent's own Custom LLM key (an ElevenLabs secret) is separate and not affected.
+
 ## Known limits
 
 - Phone-line calls (Twilio, SIP) aren't wired; calls start from the seller's page in a browser.
