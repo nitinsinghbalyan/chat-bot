@@ -156,6 +156,7 @@ describe("the voice channel", () => {
   const warms: any[] = [];
   const script: Scripted[] = [];
   const signedUrlCalls: Array<{ url: string; key: string | null }> = [];
+  let signedStatus = 200;
   let base = "";
   let close: () => void;
   const completions = () => `${base}/api/v1/bots/${ALPHA}/voice/v1/chat/completions`;
@@ -172,6 +173,7 @@ describe("the voice channel", () => {
       // The agent check at call start (tests/voiceAgent.test.ts covers it): no such agent here.
       if (String(url).includes("/v1/convai/agents/")) return new Response("{}", { status: 404 });
       signedUrlCalls.push({ url: String(url), key: new Headers(init?.headers).get("xi-api-key") });
+      if (signedStatus !== 200) return new Response(JSON.stringify({ detail: { status: "invalid_api_key", message: "Invalid API key" } }), { status: signedStatus });
       return new Response(JSON.stringify({ signed_url: "wss://api.elevenlabs.io/v1/convai/conversation?agent_id=agent_x&conversation_signature=sig" }), { status: 200 });
     }) as typeof fetch;
     const app = createApp({ client: fakeClaude(script, requests, warms), sellers, sessions: new SessionStore(db), db, allowedOrigins: [], adminPassword: PASSWORD, voiceFetch, elevenLabsApiKey: "el-test-key", voiceFillerAfterMs: 30 });
@@ -386,6 +388,16 @@ describe("the voice channel", () => {
     expect(body.signedUrl).toMatch(/^wss:\/\/api\.elevenlabs\.io\//);
     expect(body.sessionId).toMatch(/^[A-Za-z0-9_-]{24}$/);
     expect(signedUrlCalls.at(-1)).toEqual({ url: "https://api.elevenlabs.io/v1/convai/conversation/get-signed-url?agent_id=agent_x", key: "el-test-key" });
+    // ElevenLabs refusing the server's key: the call can't start, and /health says why (the key never shows).
+    signedStatus = 401;
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await fetch(`${base}/api/voice/${ALPHA}/session`, { method: "POST" })).status).toBe(502);
+    expect((await (await fetch(`${base}/health`)).json()).voice.keyRejected).toBe(true);
+    expect(err.mock.calls.some((c) => String(c[0]).includes("replace ELEVENLABS_API_KEY on Render"))).toBe(true);
+    err.mockRestore();
+    signedStatus = 200;
+    expect((await fetch(`${base}/api/voice/${ALPHA}/session`, { method: "POST" })).status).toBe(200);
+    expect((await (await fetch(`${base}/health`)).json()).voice.keyRejected).toBeUndefined();
     // The call's prompt cache is written while the agent says its first message: once, with nothing generated.
     await vi.waitFor(() => expect(warms).toHaveLength(1));
     expect(warms[0]).toMatchObject({ max_tokens: 0, messages: [{ role: "user", content: "warmup" }] });

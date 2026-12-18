@@ -67,6 +67,9 @@ export const voiceLlmPath = (slug: string) => `/api/v1/bots/${slug}/voice/v1`;
 
 const CACHE_MS = 5 * 60 * 1000;
 
+/** What to do when ElevenLabs refuses ELEVENLABS_API_KEY (deleted, regenerated or without Agents access). */
+export const KEY_REJECTED = "ElevenLabs rejected the server's API key: create a new key in ElevenLabs (with Agents access) and replace ELEVENLABS_API_KEY on Render";
+
 /**
  * How long ElevenLabs should wait on this bot. Its default (4 s) is shorter than a slow first turn: on
  * Dec 11 it gave up at 5.3 s (agents_turn_llm_failure) while the reply came at 6.9 s, and the call stalled.
@@ -152,7 +155,17 @@ export class VoiceAgents {
   private cache = new Map<string, AgentCheck>();
   /** Sellers whose agent, last checked, doesn't use this bot (shown on /health). */
   readonly notUsingBot = new Set<string>();
+  /** When ElevenLabs last refused the server's key (401/403 on a call start or an agent read); null once it works again. */
+  keyRejectedAt: number | null = null;
   constructor(private d: VoiceAgentsDeps = {}) {}
+
+  /** Records what ElevenLabs said to the server's key: 401/403 marks it rejected, a success clears that. */
+  noteKey(status: number): void {
+    if (status === 401 || status === 403) {
+      if (this.keyRejectedAt === null) console.error(`[voice] ${KEY_REJECTED} (HTTP ${status})`);
+      this.keyRejectedAt = Date.now();
+    } else if (status >= 200 && status < 300) this.keyRejectedAt = null;
+  }
 
   private key = () => this.d.apiKey ?? config.ELEVENLABS_API_KEY;
   private base = () => (this.d.baseUrl ?? config.ELEVENLABS_BASE_URL).replace(/\/+$/, "");
@@ -173,8 +186,10 @@ export class VoiceAgents {
     let out: AgentCheck;
     try {
       const r = await this.doFetch(`${this.base()}/v1/convai/agents/${encodeURIComponent(agentId)}`, { headers: { "xi-api-key": this.key() ?? "" }, signal: AbortSignal.timeout(6000) });
+      this.noteKey(r.status);
       if (!r.ok) {
-        const why = r.status === 404 ? "no agent with this id in the ElevenLabs account of the server's key" : `ElevenLabs answered HTTP ${r.status}`;
+        const why =
+          r.status === 404 ? "no agent with this id in the ElevenLabs account of the server's key" : r.status === 401 || r.status === 403 ? KEY_REJECTED : `ElevenLabs answered HTTP ${r.status}`;
         out = { ok: false, usesBot: true, items: [], at: Date.now(), error: why };
       } else {
         out = { ...judgeAgent((await r.json()) as AgentBody, e), at: Date.now() };

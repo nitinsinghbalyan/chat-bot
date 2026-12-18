@@ -2,7 +2,7 @@ import fs from "node:fs";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { hashBotKey } from "../src/botKeys.js";
 import { ChatDb } from "../src/db.js";
@@ -95,6 +95,7 @@ describe("the Voice card's agent check and one-click setup", () => {
   const calls: Array<{ method: string; url: string; body?: any }> = [];
   let agent: any = null;
   let failSecret = false;
+  let rejectKey = false;
   let base = "";
   let close: () => void;
   const auth = { Authorization: `Basic ${Buffer.from(`admin:${PASSWORD}`).toString("base64")}` };
@@ -108,6 +109,7 @@ describe("the Voice card's agent check and one-click setup", () => {
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
       calls.push({ method, url: String(url), body });
       expect(new Headers(init?.headers).get("xi-api-key")).toBe("el-test-key");
+      if (rejectKey) return new Response(JSON.stringify({ detail: { status: "invalid_api_key", message: "Invalid API key" } }), { status: 401 });
       if (String(url).endsWith("/v1/convai/secrets") && failSecret) return new Response("nope", { status: 401 });
       if (String(url).endsWith("/v1/convai/secrets")) return new Response(JSON.stringify({ type: "stored", secret_id: "sec_new", name: body.name }), { status: 200 });
       if (method === "PATCH") {
@@ -125,9 +127,25 @@ describe("the Voice card's agent check and one-click setup", () => {
   });
   afterAll(() => close?.());
 
+  it("says plainly when ElevenLabs rejects the server's key, and clears it once the key works", async () => {
+    agent = good(base);
+    rejectKey = true;
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const page = await (await fetch(`${base}/admin/sellers/${ALPHA}?recheck=1`, { headers: auth })).text();
+    expect(page).toContain("Key rejected");
+    expect(page).toContain("replace <code>ELEVENLABS_API_KEY</code> on Render");
+    expect(((await (await fetch(`${base}/health`)).json()) as any).voice.keyRejected).toBe(true);
+    expect(err.mock.calls.some((c) => String(c[0]).includes("ElevenLabs rejected the server's API key"))).toBe(true);
+    err.mockRestore();
+    rejectKey = false;
+    const fixed = await (await fetch(`${base}/admin/sellers/${ALPHA}?recheck=1`, { headers: auth })).text();
+    expect(fixed).not.toContain("Key rejected");
+    expect(((await (await fetch(`${base}/health`)).json()) as any).voice.keyRejected).toBeUndefined();
+  });
+
   it("flags a template agent on the seller page, sets it up in one click, and keeps the key out of the page", async () => {
     agent = agentWith({ prompt: TEMPLATE, llm: "gemini-2.5-flash" }, "Welcome to Alpha Presses. Please tell me your 10-digit mobile number to get started.");
-    const page = await (await fetch(`${base}/admin/sellers/${ALPHA}`, { headers: auth })).text();
+    const page = await (await fetch(`${base}/admin/sellers/${ALPHA}?recheck=1`, { headers: auth })).text();
     expect(page).toContain("Not this bot");
     expect(page).toContain("not Custom LLM");
     expect(page).toContain("Set up the agent for me");

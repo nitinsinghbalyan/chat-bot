@@ -476,6 +476,7 @@ table.faq-preview th, table.faq-preview td { text-align: left; vertical-align: t
 .agent-checks li.bad span { color: var(--error); }
 .jev-mode { color: var(--accent); }
 .warn-text { color: var(--warn); }
+.key-rejected { color: var(--error-text); background: var(--error-bg); border-radius: 8px; padding: 8px 10px; font-weight: 600; }
 
 /* Chats log (/admin/chats and one chat) */
 .filters-bar input[type="search"] { width: 100%; }
