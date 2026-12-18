@@ -70,6 +70,33 @@ const CACHE_MS = 5 * 60 * 1000;
 /** What to do when ElevenLabs refuses ELEVENLABS_API_KEY (deleted, regenerated or without Agents access). */
 export const KEY_REJECTED = "ElevenLabs rejected the server's API key: create a new key in ElevenLabs (with Agents access) and replace ELEVENLABS_API_KEY on Render";
 
+/** What to do when the key works but lacks a permission (a restricted key without Agents: Write). */
+export const keyLacks = (permission: string) =>
+  `ElevenLabs says the server's API key is missing the permission ${permission}: in ElevenLabs edit that key and set ElevenLabs Agents to Write (or turn off Restrict key); the value on Render stays the same`;
+
+/** Why ElevenLabs refused the server's key. */
+export type KeyProblem = { kind: "invalid" } | { kind: "permission"; permission: string };
+
+/** Reads ElevenLabs' 401/403 body: a missing permission (with its name) or an invalid key. */
+export function keyProblemOf(body: string | undefined): KeyProblem {
+  let detail: { status?: unknown; message?: unknown } | undefined;
+  try {
+    detail = (JSON.parse(body ?? "") as { detail?: typeof detail }).detail;
+  } catch {
+    /* not JSON (or cut short): fall back to the text */
+  }
+  const status = typeof detail?.status === "string" ? detail.status : "";
+  const message = typeof detail?.message === "string" ? detail.message : (body ?? "");
+  if (status === "missing_permissions" || /missing the permission/i.test(message)) {
+    const permission = /permission\s+([a-z0-9_]+)/i.exec(message)?.[1] ?? "convai_write";
+    return { kind: "permission", permission };
+  }
+  return { kind: "invalid" };
+}
+
+/** The fix for a key problem, in one line. */
+export const keyFix = (p: KeyProblem) => (p.kind === "permission" ? keyLacks(p.permission) : KEY_REJECTED);
+
 /**
  * How long ElevenLabs should wait on this bot. Its default (4 s) is shorter than a slow first turn: on
  * Dec 11 it gave up at 5.3 s (agents_turn_llm_failure) while the reply came at 6.9 s, and the call stalled.
@@ -157,14 +184,25 @@ export class VoiceAgents {
   readonly notUsingBot = new Set<string>();
   /** When ElevenLabs last refused the server's key (401/403 on a call start or an agent read); null once it works again. */
   keyRejectedAt: number | null = null;
+  /** Why it was refused (null while the key works). */
+  keyProblem: KeyProblem | null = null;
   constructor(private d: VoiceAgentsDeps = {}) {}
 
-  /** Records what ElevenLabs said to the server's key: 401/403 marks it rejected, a success clears that. */
-  noteKey(status: number): void {
+  /**
+   * Records what ElevenLabs said to the server's key: 401/403 marks it rejected (an invalid key, or a
+   * missing permission when `body` says so), a success clears that.
+   */
+  noteKey(status: number, body?: string): void {
     if (status === 401 || status === 403) {
-      if (this.keyRejectedAt === null) console.error(`[voice] ${KEY_REJECTED} (HTTP ${status})`);
+      const p = keyProblemOf(body);
+      const changed = this.keyProblem === null || this.keyProblem.kind !== p.kind || (p.kind === "permission" && this.keyProblem.kind === "permission" && this.keyProblem.permission !== p.permission);
+      if (changed) console.error(`[voice] ${keyFix(p)} (HTTP ${status})`);
+      this.keyProblem = p;
       this.keyRejectedAt = Date.now();
-    } else if (status >= 200 && status < 300) this.keyRejectedAt = null;
+    } else if (status >= 200 && status < 300) {
+      this.keyRejectedAt = null;
+      this.keyProblem = null;
+    }
   }
 
   private key = () => this.d.apiKey ?? config.ELEVENLABS_API_KEY;
@@ -186,10 +224,11 @@ export class VoiceAgents {
     let out: AgentCheck;
     try {
       const r = await this.doFetch(`${this.base()}/v1/convai/agents/${encodeURIComponent(agentId)}`, { headers: { "xi-api-key": this.key() ?? "" }, signal: AbortSignal.timeout(6000) });
-      this.noteKey(r.status);
+      const refused = r.status === 401 || r.status === 403;
+      this.noteKey(r.status, refused ? await r.text().catch(() => "") : undefined);
       if (!r.ok) {
         const why =
-          r.status === 404 ? "no agent with this id in the ElevenLabs account of the server's key" : r.status === 401 || r.status === 403 ? KEY_REJECTED : `ElevenLabs answered HTTP ${r.status}`;
+          r.status === 404 ? "no agent with this id in the ElevenLabs account of the server's key" : refused ? keyFix(this.keyProblem ?? { kind: "invalid" }) : `ElevenLabs answered HTTP ${r.status}`;
         out = { ok: false, usesBot: true, items: [], at: Date.now(), error: why };
       } else {
         out = { ...judgeAgent((await r.json()) as AgentBody, e), at: Date.now() };

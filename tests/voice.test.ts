@@ -157,6 +157,7 @@ describe("the voice channel", () => {
   const script: Scripted[] = [];
   const signedUrlCalls: Array<{ url: string; key: string | null }> = [];
   let signedStatus = 200;
+  let signedBody = JSON.stringify({ detail: { status: "invalid_api_key", message: "Invalid API key" } });
   let base = "";
   let close: () => void;
   const completions = () => `${base}/api/v1/bots/${ALPHA}/voice/v1/chat/completions`;
@@ -173,7 +174,7 @@ describe("the voice channel", () => {
       // The agent check at call start (tests/voiceAgent.test.ts covers it): no such agent here.
       if (String(url).includes("/v1/convai/agents/")) return new Response("{}", { status: 404 });
       signedUrlCalls.push({ url: String(url), key: new Headers(init?.headers).get("xi-api-key") });
-      if (signedStatus !== 200) return new Response(JSON.stringify({ detail: { status: "invalid_api_key", message: "Invalid API key" } }), { status: signedStatus });
+      if (signedStatus !== 200) return new Response(signedBody, { status: signedStatus });
       return new Response(JSON.stringify({ signed_url: "wss://api.elevenlabs.io/v1/convai/conversation?agent_id=agent_x&conversation_signature=sig" }), { status: 200 });
     }) as typeof fetch;
     const app = createApp({ client: fakeClaude(script, requests, warms), sellers, sessions: new SessionStore(db), db, allowedOrigins: [], adminPassword: PASSWORD, voiceFetch, elevenLabsApiKey: "el-test-key", voiceFillerAfterMs: 30 });
@@ -394,6 +395,11 @@ describe("the voice channel", () => {
     expect((await fetch(`${base}/api/voice/${ALPHA}/session`, { method: "POST" })).status).toBe(502);
     expect((await (await fetch(`${base}/health`)).json()).voice.keyRejected).toBe(true);
     expect(err.mock.calls.some((c) => String(c[0]).includes("replace ELEVENLABS_API_KEY on Render"))).toBe(true);
+    // A key without Agents: Write (Dec 18): the log and /health name the missing permission.
+    signedBody = JSON.stringify({ detail: { status: "missing_permissions", message: "The API key you used is missing the permission convai_write to execute this operation." } });
+    expect((await fetch(`${base}/api/voice/${ALPHA}/session`, { method: "POST" })).status).toBe(502);
+    expect((await (await fetch(`${base}/health`)).json()).voice.keyProblem).toBe("permission");
+    expect(err.mock.calls.some((c) => String(c[0]).includes("missing the permission convai_write") && String(c[0]).includes("ElevenLabs Agents to Write"))).toBe(true);
     err.mockRestore();
     signedStatus = 200;
     expect((await fetch(`${base}/api/voice/${ALPHA}/session`, { method: "POST" })).status).toBe(200);

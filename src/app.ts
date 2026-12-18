@@ -177,7 +177,7 @@ export function createApp(deps: AppDeps) {
       model: config.BOT_MODEL,
       jev: { mode: jev.mode(), key: jev.hasKey, model: jev.model },
       // Whether calls can start: the ElevenLabs key is set (never its value), and which sellers have an agent id.
-      voice: { key: !!(deps.elevenLabsApiKey ?? config.ELEVENLABS_API_KEY), agents: sellers.list().filter((s) => !!db.getSetting(voiceAgentSetting(s.config.slug))).map((s) => s.config.slug), notUsingBot: [...voiceAgents.notUsingBot], ...(voiceAgents.keyRejectedAt !== null ? { keyRejected: true } : {}) },
+      voice: { key: !!(deps.elevenLabsApiKey ?? config.ELEVENLABS_API_KEY), agents: sellers.list().filter((s) => !!db.getSetting(voiceAgentSetting(s.config.slug))).map((s) => s.config.slug), notUsingBot: [...voiceAgents.notUsingBot], ...(voiceAgents.keyRejectedAt !== null ? { keyRejected: true, keyProblem: voiceAgents.keyProblem?.kind ?? "invalid" } : {}) },
       tracing: (({ state, host, version, exports, spansExported, exportErrors, lastExportAt, lastExportOk }) => ({
         state,
         host,

@@ -1296,7 +1296,7 @@ ${DROPZONE_SCRIPT}
     const sayPrice = db.getSetting(voicePriceSetting(s.config.slug)) !== "off";
     const row = (label: string, sub: string, ctl: string) => `<div class="sw-row"><span><b>${label}</b><span class="muted small">${sub}</span></span>${ctl}</div>`;
     return `<section class="card card-aside" id="voice">
-  <div class="card-head"><div><h2>AI sales agent (voice)</h2></div>${agent && d.voiceAgents?.keyRejectedAt != null ? badge("Key rejected", "err") : on && check && !check.error && !check.usesBot ? badge("Not this bot", "err") : badge(on ? "On" : agent ? "Needs the key" : "Off", on ? "ok" : agent ? "warn" : "")}</div>
+  <div class="card-head"><div><h2>AI sales agent (voice)</h2></div>${agent && d.voiceAgents?.keyRejectedAt != null ? badge(d.voiceAgents.keyProblem?.kind === "permission" ? "Key lacks permission" : "Key rejected", "err") : on && check && !check.error && !check.usesBot ? badge("Not this bot", "err") : badge(on ? "On" : agent ? "Needs the key" : "Off", on ? "ok" : agent ? "warn" : "")}</div>
   <p class="card-desc">One agent, three journeys. It uses this bot's persona and knowledge base, and every call ends as a lead with notes. ElevenLabs listens and speaks; this bot writes every reply.</p>
   <div class="sw-list">
     ${row("Website and catalogue", "The mic button in the chat widget: the call shows in the chat as it happens", `<input class="sw" type="checkbox" role="switch" disabled${on ? " checked" : ""} aria-label="Website and catalogue calls" title="On when an agent id is saved and the server has the ElevenLabs key">`)}
@@ -1305,7 +1305,13 @@ ${DROPZONE_SCRIPT}
     ${row("Discounts, negotiation, freight", "Always the seller's call: noted on the lead, never promised", `<span class="tag">${icon("lock", 12)} Seller only</span>`)}
   </div>
   ${hasKey ? "" : `<p class="small warn-text">Add <code>ELEVENLABS_API_KEY</code> on the server to turn calls on.</p>`}
-  ${d.voiceAgents?.keyRejectedAt != null ? `<p class="small warn-text key-rejected" role="alert">ElevenLabs rejected the server's API key, so calls can't start. Create a new key in ElevenLabs (with Agents access) and replace <code>ELEVENLABS_API_KEY</code> on Render.</p>` : ""}
+  ${
+    d.voiceAgents?.keyRejectedAt == null
+      ? ""
+      : d.voiceAgents.keyProblem?.kind === "permission"
+        ? `<p class="small warn-text key-rejected" role="alert">The server's ElevenLabs key works but is missing the permission <code>${esc(d.voiceAgents.keyProblem.permission)}</code>, so calls can't start. In ElevenLabs, edit that key and set <b>ElevenLabs Agents</b> to <b>Write</b> (or turn off Restrict key). The value on Render stays the same.</p>`
+        : `<p class="small warn-text key-rejected" role="alert">ElevenLabs rejected the server's API key, so calls can't start. Create a new key in ElevenLabs (with Agents access) and replace <code>ELEVENLABS_API_KEY</code> on Render.</p>`
+  }
   <form class="voice-form" method="post" action="/admin/sellers/${slug}/voice">
     <label for="voice-agent" class="lbl">ElevenLabs agent id</label>
     <div class="input-row"><input id="voice-agent" type="text" name="agent" maxlength="80" value="${esc(agent)}" placeholder="agent_…" pattern="[A-Za-z0-9_-]*"><button class="btn primary" type="submit">Save</button></div>

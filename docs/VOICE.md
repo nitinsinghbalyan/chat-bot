@@ -160,6 +160,8 @@ The Custom LLM endpoint is authenticated with the seller's own bot key, as the B
 
 **Calls don't start: "Key rejected"** (Dec 18). When ElevenLabs answers 401/403 to the server's key (it was deleted, regenerated, or has no Agents access), no call can start. Render logs `[voice] ElevenLabs rejected the server's API key …` once, the seller page's Voice card shows **Key rejected** with what to do, and `/health` has `voice.keyRejected: true`. To fix it, create a new key in ElevenLabs (Settings → API keys, with Agents / Conversational AI access) and replace `ELEVENLABS_API_KEY` on Render. The warning clears on the next successful call start or Agent check. The agent's own Custom LLM key (an ElevenLabs secret) is separate and not affected.
 
+**Calls don't start: "Key lacks permission"** (Dec 18). A new key made with **Restrict key** on but without **ElevenLabs Agents: Write** is valid, yet ElevenLabs refuses the call link with `401 missing_permissions … convai_write`. The Voice card shows **Key lacks permission** with the permission's name, `/health` has `voice.keyProblem: "permission"` (`"invalid"` for a bad key), and Render logs the fix once. To fix it, edit that key in ElevenLabs and set ElevenLabs Agents to **Write** (or turn off Restrict key). The key's value doesn't change, so Render needs no update. Set up the agent for me needs the same permission.
+
 ## Known limits
 
 - Phone-line calls (Twilio, SIP) aren't wired; calls start from the seller's page in a browser.

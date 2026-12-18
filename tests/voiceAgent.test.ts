@@ -95,7 +95,7 @@ describe("the Voice card's agent check and one-click setup", () => {
   const calls: Array<{ method: string; url: string; body?: any }> = [];
   let agent: any = null;
   let failSecret = false;
-  let rejectKey = false;
+  let rejectKey: false | "invalid" | "permission" = false;
   let base = "";
   let close: () => void;
   const auth = { Authorization: `Basic ${Buffer.from(`admin:${PASSWORD}`).toString("base64")}` };
@@ -109,7 +109,9 @@ describe("the Voice card's agent check and one-click setup", () => {
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
       calls.push({ method, url: String(url), body });
       expect(new Headers(init?.headers).get("xi-api-key")).toBe("el-test-key");
-      if (rejectKey) return new Response(JSON.stringify({ detail: { status: "invalid_api_key", message: "Invalid API key" } }), { status: 401 });
+      if (rejectKey === "invalid") return new Response(JSON.stringify({ detail: { status: "invalid_api_key", message: "Invalid API key" } }), { status: 401 });
+      if (rejectKey === "permission")
+        return new Response(JSON.stringify({ detail: { status: "missing_permissions", message: "The API key you used is missing the permission convai_write to execute this operation." } }), { status: 401 });
       if (String(url).endsWith("/v1/convai/secrets") && failSecret) return new Response("nope", { status: 401 });
       if (String(url).endsWith("/v1/convai/secrets")) return new Response(JSON.stringify({ type: "stored", secret_id: "sec_new", name: body.name }), { status: 200 });
       if (method === "PATCH") {
@@ -129,18 +131,29 @@ describe("the Voice card's agent check and one-click setup", () => {
 
   it("says plainly when ElevenLabs rejects the server's key, and clears it once the key works", async () => {
     agent = good(base);
-    rejectKey = true;
+    rejectKey = "invalid";
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     const page = await (await fetch(`${base}/admin/sellers/${ALPHA}?recheck=1`, { headers: auth })).text();
     expect(page).toContain("Key rejected");
     expect(page).toContain("replace <code>ELEVENLABS_API_KEY</code> on Render");
-    expect(((await (await fetch(`${base}/health`)).json()) as any).voice.keyRejected).toBe(true);
+    expect(((await (await fetch(`${base}/health`)).json()) as any).voice).toMatchObject({ keyRejected: true, keyProblem: "invalid" });
     expect(err.mock.calls.some((c) => String(c[0]).includes("ElevenLabs rejected the server's API key"))).toBe(true);
+    // A new key that works but was made without Agents: Write: name the permission, don't ask for another key.
+    rejectKey = "permission";
+    const lacks = await (await fetch(`${base}/admin/sellers/${ALPHA}?recheck=1`, { headers: auth })).text();
+    expect(lacks).toContain("Key lacks permission");
+    expect(lacks).toContain("missing the permission <code>convai_write</code>");
+    expect(lacks).toContain("set <b>ElevenLabs Agents</b> to <b>Write</b>");
+    expect(lacks).not.toContain("Create a new key");
+    expect(((await (await fetch(`${base}/health`)).json()) as any).voice).toMatchObject({ keyRejected: true, keyProblem: "permission" });
+    expect(err.mock.calls.some((c) => String(c[0]).includes("missing the permission convai_write"))).toBe(true);
     err.mockRestore();
     rejectKey = false;
     const fixed = await (await fetch(`${base}/admin/sellers/${ALPHA}?recheck=1`, { headers: auth })).text();
     expect(fixed).not.toContain("Key rejected");
+    expect(fixed).not.toContain("Key lacks permission");
     expect(((await (await fetch(`${base}/health`)).json()) as any).voice.keyRejected).toBeUndefined();
+    expect(((await (await fetch(`${base}/health`)).json()) as any).voice.keyProblem).toBeUndefined();
   });
 
   it("flags a template agent on the seller page, sets it up in one click, and keeps the key out of the page", async () => {

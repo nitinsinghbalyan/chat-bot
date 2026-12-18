@@ -612,9 +612,10 @@ export function mountVoice(app: Express, d: VoiceDeps) {
     if (!perIp.allow(req.ip ?? "unknown")) return void res.status(429).json({ error: "Too many calls. Please wait a minute." });
     try {
       const r = await doFetch(`${baseUrl()}/v1/convai/conversation/get-signed-url?agent_id=${encodeURIComponent(agentId)}`, { headers: { "xi-api-key": key } });
-      d.agents?.noteKey(r.status);
+      const failText = r.ok ? undefined : await r.text().catch(() => "");
+      d.agents?.noteKey(r.status, failText);
       if (!r.ok) {
-        console.error(`[voice] signed URL for ${seller.config.slug}: HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 200)}`);
+        console.error(`[voice] signed URL for ${seller.config.slug}: HTTP ${r.status} ${(failText ?? "").slice(0, 200)}`);
         return void res.status(502).json({ error: "The call could not be started. Please try again." });
       }
       const j = (await r.json()) as { signed_url?: string };
