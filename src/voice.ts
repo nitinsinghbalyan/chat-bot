@@ -16,6 +16,7 @@
  *   With `after=<seq>` it waits (up to 15 s) for a newer one: the buttons show the moment they are spoken.
  * - `POST /api/voice/:slug/ended`: the call's ElevenLabs conversation id; its per-turn timings are logged.
  */
+import { callNumberFor, callNumberSetting } from "./callNumbers.js";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -337,7 +338,9 @@ export function mountVoice(app: Express, d: VoiceDeps) {
   const apiKey = () => d.apiKey ?? config.ELEVENLABS_API_KEY;
   const baseUrl = () => (d.baseUrl ?? config.ELEVENLABS_BASE_URL).replace(/\/+$/, "");
   const agentOf = (slug: string) => d.db.getSetting(voiceAgentSetting(slug)) || null;
-  const enabled = (seller: SellerContext) => !!apiKey() && !!agentOf(seller.config.slug);
+  // A seller with a phone agent (src/callNumbers.ts) takes calls on that number: no in-browser calls.
+  const phoneAgent = (seller: SellerContext) => !!callNumberFor(seller, d.db.getSetting(callNumberSetting(seller.config.slug)));
+  const enabled = (seller: SellerContext) => !!apiKey() && !!agentOf(seller.config.slug) && !phoneAgent(seller);
   const queues = new Map<string, Promise<unknown>>();
   // Calls started from a chat: "<slug>:<call id>" → the chat's session id. The call id is issued here,
   // so a page can only join the chat it already holds. Kept in memory and in the db, so a call that

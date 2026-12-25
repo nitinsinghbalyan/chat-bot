@@ -26,7 +26,8 @@ import type { FaqStore } from "./faq.js";
 import type { IsqSource, Place } from "./isqTracker.js";
 import { planFor } from "./cardQuestions.js";
 import { normalizeMobile, type EnquirySummary, type QuoteDraft } from "./tools.js";
-import { aboutPage, categoryPage, contactPage, directoryPage, notFoundPage, productPage, productsPage, searchPage, sellerHomePage } from "./site/pages.js";
+import { aboutPage, callPage, categoryPage, contactPage, directoryPage, notFoundPage, productPage, productsPage, searchPage, sellerHomePage } from "./site/pages.js";
+import { callNumberFor, callNumberSetting } from "./callNumbers.js";
 
 export interface AppDeps {
   client: Anthropic;
@@ -708,15 +709,23 @@ export function createApp(deps: AppDeps) {
 
   const html = (res: Response, body: string, status = 200) => res.status(status).type("html").send(body);
 
+  /** The phone agent's number for the Call buttons, read fresh so a change on the seller page shows at once. */
+  const withCall = (seller: SellerContext) => {
+    seller.callNumber = callNumberFor(seller, db.getSetting(callNumberSetting(seller.config.slug)));
+    return seller;
+  };
+
   function withSeller(handler: (seller: SellerContext, req: Request, res: Response) => void) {
     return (req: Request, res: Response) => {
       const seller = sellers.get(String(req.params.seller));
       if (!seller) return html(res, notFoundPage("Seller not found"), 404);
-      handler(seller, req, res);
+      handler(withCall(seller), req, res);
     };
   }
 
-  app.get("/", (_req, res) => html(res, directoryPage(sellers.list(), { adminEnabled: !!adminPassword })));
+  app.get("/", (_req, res) => html(res, directoryPage(sellers.list().map(withCall), { adminEnabled: !!adminPassword })));
+  // The phone page: every seller with a phone agent, with a Call button.
+  app.get("/call", (_req, res) => html(res, callPage(sellers.list().map(withCall))));
   // Routing isn't strict, so this serves both /s/<seller> and /s/<seller>/.
   app.get("/s/:seller/", withSeller((seller, _req, res) => html(res, sellerHomePage(seller))));
   app.get("/s/:seller/about", withSeller((seller, _req, res) => html(res, aboutPage(seller))));

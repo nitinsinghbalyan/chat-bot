@@ -6,6 +6,7 @@
 import type { CatalogueEntry, PageLink } from "../crawler.js";
 import { titleFromSlug } from "../crawler.js";
 import type { SellerContext } from "../sellers.js";
+import { telOf } from "../callNumbers.js";
 import { esc, layout, safeUrl } from "./html.js";
 
 type ProductLike = CatalogueEntry | (PageLink & { slug: string });
@@ -13,7 +14,8 @@ type ProductLike = CatalogueEntry | (PageLink & { slug: string });
 const isEntry = (p: ProductLike): p is CatalogueEntry => "kind" in p;
 
 function widgetFor(seller: SellerContext): Record<string, string> {
-  return { "data-seller": seller.config.slug };
+  // On phones the page's bottom bar has the Chat button, so the widget's own bubble shows on wider screens only.
+  return { "data-seller": seller.config.slug, "data-bubble": "desktop" };
 }
 
 const base = (seller: SellerContext) => `/s/${seller.config.slug}`;
@@ -65,6 +67,15 @@ function telLink(phone: unknown, cls = "btn"): string {
 const SEARCH_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`;
 const CHAT_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.8 7L4 20l1.1-4.6A8 8 0 1 1 21 12Z"/></svg>`;
 const telHref = (phone: unknown) => `tel:${esc(String(phone).replace(/[^\d+]/g, ""))}`;
+const PHONE_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.8 2z"/></svg>`;
+const PIN_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>`;
+const MENU_ICON = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>`;
+
+/** A Call button that dials the seller's phone agent (src/callNumbers.ts); empty when the seller has none. */
+function callButton(seller: SellerContext, label: string, cls = "btn brand"): string {
+  const n = seller.callNumber;
+  return n ? `<a class="${cls}" href="${esc(telOf(n))}" data-call>${PHONE_ICON}${esc(label)}</a>` : "";
+}
 
 const PAGE_SCRIPT = `<script>
 if (/(?:^|;\\s*)sa_admin=1(?:;|$)/.test(document.cookie)) document.querySelectorAll("[data-admin-switch]").forEach(function (n) { n.hidden = false; });
@@ -156,7 +167,7 @@ function header(seller: SellerContext, active: NavKey = ""): string {
     : link("products", `${b}/products`, "Products");
   return `<header class="top">
   <div class="wrap top-row">
-    <a class="brand" href="${esc(`${b}/`)}">${logo ? `<img src="${esc(logo)}" alt="" referrerpolicy="no-referrer">` : `<span class="mark" aria-hidden="true">${esc(seller.config.name.charAt(0))}</span>`}<span>${esc(seller.config.name)}</span></a>
+    <a class="brand" href="${esc(`${b}/`)}">${logo ? `<img src="${esc(logo)}" alt="" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'mark',textContent:${esc(JSON.stringify(seller.config.name.charAt(0)))}}))">` : `<span class="mark" aria-hidden="true">${esc(seller.config.name.charAt(0))}</span>`}<span>${esc(seller.config.name)}</span></a>
     <nav class="mainnav" id="mainnav" aria-label="Main">
       ${link("home", `${b}/`, "Home")}
       ${link("about", `${b}/about`, "About Us")}
@@ -166,8 +177,16 @@ function header(seller: SellerContext, active: NavKey = ""): string {
     <form class="search" action="${esc(`${b}/search`)}" method="get" role="search">
       <label>${SEARCH_ICON}<input type="search" name="q" placeholder="Search products" aria-label="Search products"></label>
     </form>
-    ${phone ? `<a class="tel" href="${telHref(phone)}"><b>${esc(phone)}</b><span>Answered by us or our AI assistant</span></a>` : ""}
+    ${
+      seller.callNumber
+        ? `<a class="tel" href="${esc(telOf(seller.callNumber))}" data-call><b>${esc(seller.callNumber)}</b><span>Our AI sales assistant answers</span></a>`
+        : phone
+          ? `<a class="tel" href="${telHref(phone)}"><b>${esc(phone)}</b><span>Answered by us or our AI assistant</span></a>`
+          : ""
+    }
     ${chatButton(seller, "Get a quote", "I'd like to get a quote.", "btn brand quote")}
+    ${callButton(seller, "Call", "btn brand call-top")}
+    <button type="button" class="menu-btn" data-menu-toggle aria-controls="mainnav" aria-expanded="false" aria-label="Menu">${MENU_ICON}</button>
   </div>
 </header>`;
 }
@@ -184,6 +203,7 @@ function footer(seller: SellerContext): string {
       <strong>${esc(bc.name)}</strong>
       <p>${esc([bc.nature?.join(", "), city].filter(Boolean).join(" · "))}</p>
       ${address ? `<p class="small">${esc(address)}</p>` : ""}
+      ${seller.callNumber ? `<p><a href="${esc(telOf(seller.callNumber))}" data-call>${esc(seller.callNumber)}</a> <span class="small">· AI sales assistant</span></p>` : ""}
       ${bc.listed_contact ? `<p><a href="${telHref(bc.listed_contact)}">${esc(bc.listed_contact)}</a></p>` : ""}
     </div>
     <nav aria-label="Products">
@@ -241,10 +261,13 @@ const grid = (items: string[], cls = "") => `<div class="grid ${cls}">${items.jo
 
 function contactBlock(seller: SellerContext): string {
   return `<section class="band" id="contact">
-  <div><h2>Looking for the right product?</h2><p>Talk to our AI assistant: it answers from our catalogue and takes your enquiry. Our team confirms the final price, freight and delivery.</p></div>
+  <div><h2>Looking for the right product?</h2><p>${seller.callNumber ? "Call or chat with our AI sales assistant" : "Talk to our AI assistant"}: it answers from our catalogue and takes your enquiry. Our team confirms the final price, freight and delivery.</p></div>
   <div class="band-actions">
-    ${chatButton(seller, "Talk to our AI assistant", "I'd like to send an enquiry.", "btn light", true)}
-    ${telLink(seller.kb.businessCard.listed_contact, "btn outline-light")}
+    ${
+      seller.callNumber
+        ? `${callButton(seller, "Call our sales assistant", "btn light")}${chatButton(seller, "Chat with us", "I'd like to send an enquiry.", "btn outline-light", true)}`
+        : `${chatButton(seller, "Talk to our AI assistant", "I'd like to send an enquiry.", "btn light", true)}${telLink(seller.kb.businessCard.listed_contact, "btn outline-light")}`
+    }
   </div>
 </section>`;
 }
@@ -258,6 +281,17 @@ function pageHead(title: string, subtitle?: string): string {
   return `<section class="pagehead"><div class="wrap"><h1>${esc(title)}</h1>${subtitle ? `<p>${esc(subtitle)}</p>` : ""}</div></section>`;
 }
 
+/** The bottom bar on phones: Call (the phone agent, else the seller's listed phone), Chat and Contact. */
+function dock(seller: SellerContext): string {
+  const phone = seller.kb.businessCard.listed_contact;
+  const call = seller.callNumber
+    ? `<a class="dock-call" href="${esc(telOf(seller.callNumber))}" data-call>${PHONE_ICON}<span>Call</span></a>`
+    : phone
+      ? `<a class="dock-call" href="${telHref(phone)}">${PHONE_ICON}<span>Call</span></a>`
+      : "";
+  return `<nav class="dock" aria-label="Quick actions">${call}${chatButton(seller, "Chat", "I'd like to send an enquiry.", "dock-chat", true)}<a href="${esc(`${base(seller)}/contact`)}">${PIN_ICON}<span>Contact</span></a></nav>`;
+}
+
 function sellerPage(seller: SellerContext, o: { title: string; active?: NavKey; main: string; canonical?: string | null; description?: string; before?: string; bare?: boolean }): string {
   const body = `${header(seller, o.active)}
 ${o.before ?? ""}
@@ -265,6 +299,7 @@ ${o.before ?? ""}
 ${o.main}
 </main>
 ${footer(seller)}
+${dock(seller)}
 ${adminSwitch(seller)}
 ${PAGE_SCRIPT}`;
   return layout({
@@ -308,12 +343,14 @@ export function directoryPage(sellers: SellerContext[], opts: { adminEnabled?: b
   </div>
   <div class="card-actions">
     <a class="btn" href="/s/${esc(s.config.slug)}/">Visit site</a>
+    ${s.callNumber ? `<a class="btn" href="${esc(telOf(s.callNumber))}" data-call>${PHONE_ICON}Call</a>` : ""}
     ${opts.adminEnabled ? `<a class="btn ghost" href="/admin/sellers/${esc(s.config.slug)}/prompts">Edit prompts</a>` : ""}
   </div>
 </article>`;
   });
+  const calls = sellers.filter((s) => s.callNumber).length;
   const body = `<header class="top"><div class="wrap top-row"><span class="brand"><span>Seller assistants</span></span>
-<input id="filter" class="filter" type="search" placeholder="Filter sellers" aria-label="Filter sellers"></div></header>
+<input id="filter" class="filter" type="search" placeholder="Filter sellers" aria-label="Filter sellers">${calls ? `<a class="btn brand" href="/call">${PHONE_ICON}Call a seller</a>` : ""}</div></header>
 <main class="wrap">
   <h1>Sellers</h1>
   <p class="muted">${sellers.length} seller${sellers.length === 1 ? "" : "s"}. Open a seller's site to browse their machines and talk to their assistant.</p>
@@ -328,7 +365,89 @@ document.getElementById("filter").addEventListener("input", function (e) {
   return layout({ title: "Seller assistants", body });
 }
 
+// ---- Call page ----------------------------------------------------------------------------
+
+/** Two-letter initials for a seller without a logo. */
+const initialsOf = (name: string) =>
+  name
+    .replace(/\b(pvt|private|ltd|limited|llp)\b\.?/gi, "")
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]!.toUpperCase())
+    .join("") || "?";
+
+/** /call: every seller with a phone agent, each with a big Call button. Built for phones. */
+export function callPage(sellers: SellerContext[]): string {
+  const withCall = sellers.filter((s) => s.callNumber);
+  const cards = withCall.map((s) => {
+    const bc = s.kb.businessCard;
+    const city = splitLocation(bc.location).city.split(",")[0]?.trim();
+    const groups = s.sellerCard?.sells.map((g) => g.group).filter((g) => !/^other/i.test(g)) ?? [];
+    const topics = (groups.length ? groups : s.catalogue.list("category").map((c) => c.title)).slice(0, 3);
+    const logo = safeUrl(s.config.logoUrl);
+    const searchText = [s.config.name, bc.location, ...topics, ...(bc.deals_in ?? [])].join(" ").toLowerCase();
+    return `<li class="callcard" data-search="${esc(searchText)}" style="--brand:${esc(s.config.color)}">
+  <div class="callcard-top">
+    ${logo ? `<img class="callcard-logo" src="${esc(logo)}" alt="" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'callcard-logo initials',textContent:${esc(JSON.stringify(initialsOf(s.config.name)))}}))">` : `<span class="callcard-logo initials" aria-hidden="true">${esc(initialsOf(s.config.name))}</span>`}
+    <div class="callcard-name"><h2>${esc(s.config.name)}</h2><p>${esc([bc.nature?.[0], city].filter(Boolean).join(" · "))}</p></div>
+  </div>
+  ${topics.length ? `<p class="callcard-topics">${topics.map((t) => `<span>${esc(t)}</span>`).join("")}</p>` : ""}
+  <a class="callcard-call" href="${esc(telOf(s.callNumber!))}" data-call aria-label="Call ${esc(s.config.name)}'s sales assistant on ${esc(s.callNumber!)}">${PHONE_ICON}<span>Call</span><small>${esc(s.callNumber!)}</small></a>
+  <a class="callcard-site" href="/s/${esc(s.config.slug)}/">Visit website →</a>
+</li>`;
+  });
+  const body = `<main class="callpage">
+  <header class="callpage-head">
+    <p class="eyebrow">AI sales assistants</p>
+    <h1>Call a seller</h1>
+    <p>Tap <b>Call</b>: the seller's AI sales assistant answers, tells you about their products and takes your requirement. Their team then calls you back.</p>
+    ${withCall.length > 6 ? `<input id="callfilter" class="filter" type="search" placeholder="Search sellers or products" aria-label="Search sellers or products">` : ""}
+  </header>
+  ${withCall.length ? `<ul class="calllist" id="calllist">${cards.join("")}</ul>` : `<p class="muted">No seller has a phone agent yet. Set one on the seller page in the admin (Phone agent card).</p>`}
+  <p class="callpage-foot small"><a href="/">All sellers</a></p>
+</main>
+${
+  withCall.length > 6
+    ? `<script>
+document.getElementById("callfilter").addEventListener("input", function (e) {
+  var q = e.target.value.toLowerCase().trim();
+  document.querySelectorAll("#calllist .callcard").forEach(function (c) { c.hidden = q && c.getAttribute("data-search").indexOf(q) < 0; });
+});
+</script>`
+    : ""
+}`;
+  return layout({ title: "Call a seller · AI sales assistants", body, noindex: true, description: "Call a seller's AI sales assistant." });
+}
+
 // ---- Seller website -----------------------------------------------------------------------
+
+/** "What we sell": the seller card's product groups (seller.md from a Sarvam KB zip), each item linked to its category or a search. */
+function sellsSection(seller: SellerContext): string {
+  const groups = seller.sellerCard?.sells ?? [];
+  if (!groups.length) return "";
+  const b = base(seller);
+  const link = (item: string) => {
+    const c = categoryFor(seller, item);
+    return `<a href="${esc(c ? `${b}/c/${c.slug}` : `${b}/search?q=${encodeURIComponent(item)}`)}">${esc(item)}</a>`;
+  };
+  return `<section class="wrap sec" id="sells"><div class="section-head"><h2>What we sell</h2><a href="${esc(`${b}/products`)}">All products →</a></div><div class="sells">${groups
+    .map(
+      (g) =>
+        `<div class="sell-group"><h3>${esc(g.group)}</h3><p>${g.items.map(link).join(", ")}${g.more ? ` <a class="muted" href="${esc(`${b}/products`)}">+${g.more} more</a>` : ""}</p></div>`,
+    )
+    .join("")}</div></section>`;
+}
+
+/** "Questions buyers ask": the seller's own answers from its seller card. */
+function answersSection(seller: SellerContext): string {
+  const qa = seller.sellerCard?.answers ?? [];
+  if (!qa.length) return "";
+  return `<section class="wrap sec" id="faq"><h2>Questions buyers ask</h2><div class="faq">${qa
+    .slice(0, 12)
+    .map((x, i) => `<details${i === 0 ? " open" : ""}><summary>${esc(x.q)}</summary><p>${esc(x.a)}</p></details>`)
+    .join("")}</div></section>`;
+}
 
 export function sellerHomePage(seller: SellerContext): string {
   const bc = seller.kb.businessCard;
@@ -352,7 +471,12 @@ export function sellerHomePage(seller: SellerContext): string {
     <p class="eyebrow">${esc(eyebrow)}</p>
     <h1>${esc(bc.name)}</h1>
     <p class="lead">${esc(tagline(seller))}</p>
-    <div class="hero-actions">${chatButton(seller, "Talk to our AI assistant", "I'd like to send an enquiry.", "btn brand", true)} <a class="btn" href="${esc(`${b}/products`)}">Browse products</a></div>
+    ${
+      seller.callNumber
+        ? `<div class="hero-actions">${callButton(seller, "Call our sales assistant", "btn brand big")}${chatButton(seller, "Chat with us", "I'd like to send an enquiry.", "btn big", true)}</div>
+    <p class="call-note small">${PHONE_ICON}<span><a href="${esc(telOf(seller.callNumber))}" data-call>${esc(seller.callNumber)}</a> · our AI sales assistant answers and takes your requirement</span></p>`
+        : `<div class="hero-actions">${chatButton(seller, "Talk to our AI assistant", "I'd like to send an enquiry.", "btn brand", true)} <a class="btn" href="${esc(`${b}/products`)}">Browse products</a></div>`
+    }
     ${facts.length ? `<dl class="facts">${facts.map((f) => `<div><dt>${esc(f.k)}</dt><dd>${esc(f.v)}</dd></div>`).join("")}</dl>` : ""}
   </div>
   ${heroImage ? `<div class="hero-media">${image(heroImage, heroProduct?.title ?? bc.name)}</div>` : ""}
@@ -372,6 +496,7 @@ ${
         .join("")}</div><p class="muted small note">Prices are indicative starting prices; our team confirms the final quote.</p></section>`
     : ""
 }
+${sellsSection(seller)}
 ${
   !crawled
     ? `<section class="wrap sec"><h2>Our products</h2>${productCardTiles(seller)}<p class="muted small note">The full catalogue with photos and specifications appears here once our website has been crawled. Meanwhile, ask our assistant anything.</p></section>`
@@ -379,12 +504,20 @@ ${
 }
 <section class="shade"><div class="wrap sec">
   <h2>How to get a quote</h2>
-  <ol class="steps">
+  <ol class="steps">${
+    seller.callNumber
+      ? `
+    <li><b>Call or chat with us</b><span>Call ${esc(seller.callNumber)} or open the chat. Our AI sales assistant answers from our catalogue, any time of day.</span></li>
+    <li><b>Share your requirement</b><span>The product, its specifications, the quantity and your delivery city.</span></li>
+    <li><b>Our team calls you</b><span>We call back with the right product and a formal quote.</span></li>`
+      : `
     <li><b>Tell us what you need</b><span>Speak or type to our AI assistant in Hindi, English or Hinglish. It answers from our catalogue, any time of day.</span></li>
     <li><b>Verify your mobile</b><span>Share your mobile number and confirm it with a one-time password.</span></li>
-    <li><b>Our team calls you</b><span>We call back with the right product and a formal quote.</span></li>
+    <li><b>Our team calls you</b><span>We call back with the right product and a formal quote.</span></li>`
+  }
   </ol>
 </div></section>
+${answersSection(seller)}
 <section class="wrap sec about-teaser" id="about">
   <div>
     <h2>About us</h2>
@@ -429,7 +562,7 @@ export function aboutPage(seller: SellerContext): string {
       ${aboutParagraphs(seller)
         .map((p) => `<p>${esc(p)}</p>`)
         .join("")}
-      <div class="hero-actions">${chatButton(seller, "Talk to us", "I'd like to know more about your company and machines.", "btn brand", true)} ${telLink(bc.listed_contact)}</div>
+      <div class="hero-actions">${seller.callNumber ? callButton(seller, "Call our sales assistant") : ""}${chatButton(seller, "Talk to us", "I'd like to know more about your company and products.", seller.callNumber ? "btn" : "btn brand", true)} ${seller.callNumber ? "" : telLink(bc.listed_contact)}</div>
     </div>
     <aside class="panel-box">
       <h3>Company facts</h3>
@@ -493,14 +626,21 @@ export function contactPage(seller: SellerContext): string {
   ${breadcrumbs(seller, [{ title: "Contact Us" }])}
   <section class="two-col">
     <div class="panel-box">
-      <h2>Send an enquiry</h2>
-      <p>Our assistant answers questions about our machines straight away. To get a quote, share your requirement and your mobile number, confirm it with an OTP, and our team will call you back.</p>
-      <div class="hero-actions">${chatButton(seller, "Start an enquiry", "I'd like to send an enquiry.", "btn brand", true)}</div>
+      ${
+        seller.callNumber
+          ? `<h2>Call our sales assistant</h2>
+      <p>Call <a href="${esc(telOf(seller.callNumber))}" data-call><b>${esc(seller.callNumber)}</b></a>: our AI sales assistant answers from our catalogue, takes your requirement and our team calls you back with a quote. Prefer typing? Start a chat.</p>
+      <div class="hero-actions">${callButton(seller, `Call ${seller.callNumber}`, "btn brand big")}${chatButton(seller, "Start a chat", "I'd like to send an enquiry.", "btn big", true)}</div>`
+          : `<h2>Send an enquiry</h2>
+      <p>Our assistant answers questions about our products straight away. To get a quote, share your requirement and your mobile number, confirm it with an OTP, and our team will call you back.</p>
+      <div class="hero-actions">${chatButton(seller, "Start an enquiry", "I'd like to send an enquiry.", "btn brand", true)}</div>`
+      }
     </div>
     <div class="panel-box">
       <h2>Reach us</h2>
       <dl class="contact-list">
         <dt>Company</dt><dd>${esc(bc.name)}</dd>
+        ${seller.callNumber ? `<dt>Sales assistant</dt><dd><a href="${esc(telOf(seller.callNumber))}" data-call>${esc(seller.callNumber)}</a> <span class="muted small">(AI, answers calls)</span></dd>` : ""}
         ${city ? `<dt>Location</dt><dd>${esc(city)}</dd>` : ""}
         ${address ? `<dt>Address</dt><dd>${esc(address)}</dd>` : ""}
         ${bc.listed_contact ? `<dt>Phone</dt><dd><a href="tel:${esc(String(bc.listed_contact).replace(/[^\d+]/g, ""))}">${esc(bc.listed_contact)}</a></dd>` : ""}
@@ -522,7 +662,7 @@ function sidebar(seller: SellerContext, current?: string): string {
   if (!cats.length) return "";
   return `<aside class="sidebar"><h3>Categories</h3><ul class="plain">${cats
     .map((c) => `<li><a href="${esc(`${base(seller)}/c/${c.slug}`)}"${c.slug === current ? ' aria-current="page"' : ""}>${esc(c.title)}</a></li>`)
-    .join("")}</ul><div class="side-cta">${chatButton(seller, "Need help choosing?", "Can you help me choose the right machine?", "btn brand small")}</div></aside>`;
+    .join("")}</ul><div class="side-cta">${chatButton(seller, "Need help choosing?", "Can you help me choose the right product?", "btn brand small")}</div></aside>`;
 }
 
 function paragraphs(text: string): string {
@@ -545,7 +685,7 @@ export function categoryPage(seller: SellerContext, category: CatalogueEntry): s
       <h1>${esc(category.title)}</h1>
       ${intro ? paragraphs(intro) : ""}
       ${category.features.length ? `<ul class="ticks">${category.features.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : ""}
-      <div class="hero-actions">${chatButton(seller, "Ask about these machines", `I'm interested in ${category.title}.`, "btn brand", true)} ${telLink(seller.kb.businessCard.listed_contact)}</div>
+      <div class="hero-actions">${seller.callNumber ? callButton(seller, "Call to enquire") : ""}${chatButton(seller, "Ask about these products", `I'm interested in ${category.title}.`, seller.callNumber ? "btn" : "btn brand", true)} ${seller.callNumber ? "" : telLink(seller.kb.businessCard.listed_contact)}</div>
     </div>
   </section>
   <div class="with-sidebar">
@@ -607,10 +747,11 @@ export function productPage(seller: SellerContext, product: CatalogueEntry): str
       }
       ${specs.length ? `<div class="spec-chips">${specs.slice(0, 4).map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("")}</div>` : ""}
       <div class="hero-actions">
-        ${chatButton(seller, "Get the best quote", `I'd like a quote for the ${product.title}.`, "btn brand")}
-        ${chatButton(seller, "Ask a question", `I have a question about the ${product.title}.`, "btn", true)}
+        ${seller.callNumber ? callButton(seller, "Call to enquire", "btn brand big") : ""}
+        ${chatButton(seller, "Get the best quote", `I'd like a quote for the ${product.title}.`, seller.callNumber ? "btn big" : "btn brand")}
+        ${seller.callNumber ? "" : chatButton(seller, "Ask a question", `I have a question about the ${product.title}.`, "btn", true)}
       </div>
-      <p class="muted small">${seller.kb.businessCard.listed_contact ? `Or call ${telLink(seller.kb.businessCard.listed_contact, "")} · ` : ""}<a href="${esc(safeUrl(product.url) ?? "#")}" rel="noopener">View on official site</a></p>
+      <p class="muted small">${seller.callNumber ? `Our AI sales assistant answers on ${esc(seller.callNumber)}: ask about the ${esc(product.title)}. · ` : seller.kb.businessCard.listed_contact ? `Or call ${telLink(seller.kb.businessCard.listed_contact, "")} · ` : ""}<a href="${esc(safeUrl(product.url) ?? "#")}" rel="noopener">View on official site</a></p>
     </div>
   </section>
   <div class="product-sections">

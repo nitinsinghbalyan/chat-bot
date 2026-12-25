@@ -69,6 +69,8 @@ ul.plain { list-style: none; padding: 0; margin: 0; }
 .tel b { font-size: 14px; font-weight: 600; }
 .tel span { font-size: 11px; color: var(--muted); }
 .quote { height: 38px; flex: none; }
+.top-row .call-top, .top-row .menu-btn { display: none; }
+.menu-btn { width: 42px; height: 42px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--bg); color: var(--text); place-items: center; cursor: pointer; padding: 0; flex: none; }
 
 /* Buttons */
 .btn {
@@ -86,6 +88,11 @@ ul.plain { list-style: none; padding: 0; margin: 0; }
 .btn.outline-light { background: transparent; color: #fff; border-color: rgba(255, 255, 255, 0.45); }
 .btn.outline-light:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
 .btn.small { height: 40px; padding: 0 14px; }
+.btn.big { height: 52px; padding: 0 22px; font-size: 15px; font-weight: 600; border-radius: 12px; }
+.btn svg { flex: none; }
+.call-note { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--muted); }
+.call-note svg { color: var(--brand); flex: none; }
+.call-note a { font-weight: 600; }
 .btn:focus-visible, a:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 
 /* Home: hero, bands, sections */
@@ -133,6 +140,21 @@ ul.plain { list-style: none; padding: 0; margin: 0; }
 .contact-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 16px; }
 .contact-list dt { color: var(--muted); }
 .contact-list dd { margin: 0; }
+
+/* Seller card (seller.md): "What we sell" and "Questions buyers ask" */
+.sells { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
+.sell-group { border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; background: var(--bg); }
+.sell-group h3 { font-size: 15px; margin: 0 0 6px; }
+.sell-group p { margin: 0; font-size: 14px; line-height: 1.7; color: var(--text-2); }
+.sell-group a { color: var(--text-2); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+.sell-group a:hover { color: var(--brand); text-decoration-color: currentColor; }
+.faq { display: grid; gap: 10px; max-width: 860px; }
+.faq details { border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
+.faq summary { cursor: pointer; padding: 14px 16px; font-weight: 600; list-style: none; display: flex; justify-content: space-between; gap: 12px; }
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary::after { content: "+"; color: var(--brand); font-weight: 700; flex: none; }
+.faq details[open] summary::after { content: "–"; }
+.faq details p { margin: 0; padding: 0 16px 16px; color: var(--text-2); }
 
 /* Category tiles */
 .cats { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 28px 20px; }
@@ -227,18 +249,26 @@ a.card-title:hover { color: var(--brand); }
   .sidebar { display: none; }
   .foot-grid { grid-template-columns: 1fr 1fr; }
   .foot-co { grid-column: 1 / -1; }
-  .top { position: static; }
 }
 @media (max-width: 760px) {
+  body { font-size: 15px; }
   .wrap { padding-left: 16px; padding-right: 16px; }
-  .top-row { gap: 12px; padding-top: 12px; padding-bottom: 12px; }
+  /* Phone header: brand, Call, menu. Nav and search open under it. */
+  .top-row { gap: 8px; padding-top: 10px; padding-bottom: 10px; flex-wrap: wrap; }
   .brand { flex: 1 1 0; font-size: 15px; }
-  .tel { display: none; }
-  .quote { margin-left: auto; }
-  .mainnav { order: 5; flex: 1 1 100%; overflow-x: auto; gap: 10px; margin: 0 -6px; scrollbar-width: none; }
-  .mainnav::-webkit-scrollbar { display: none; }
+  .brand span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .brand img, .brand .mark { height: 32px; }
+  .tel, .quote { display: none; }
+  .top-row .call-top { display: inline-flex; flex: none; height: 42px; padding: 0 16px; }
+  .top-row .menu-btn { display: grid; }
+  .mainnav, .search { display: none; }
+  .menu-open .mainnav { display: flex; order: 5; flex: 1 1 100%; flex-direction: column; align-items: stretch; gap: 2px; padding-top: 6px; border-top: 1px solid var(--line-3); }
+  .menu-open .mainnav > a, .menu-open .dropdown > a { font-size: 16px; padding: 12px 6px; color: var(--text); }
+  .menu-open .search { display: block; order: 6; flex: 1 1 100%; max-width: none; margin: 4px 0 6px; }
+  .search input { height: 44px; font-size: 16px; }
   .dropdown-menu { display: none !important; }
-  .search { order: 6; flex: 1 1 100%; max-width: none; margin-left: 0; }
+  .hero .hero-actions .btn { flex: 1 1 100%; }
+  .call-note { align-items: flex-start; }
   .sec { padding-top: 40px; padding-bottom: 40px; }
   .hero { padding-top: 32px; padding-bottom: 40px; gap: 28px; }
   .hero h1 { font-size: 34px; }
@@ -259,6 +289,43 @@ a.card-title:hover { color: var(--brand); }
   .grid:not(.prods):not(.sellers) .card-actions .btn { flex: 1 1 100%; }
   .grid:not(.prods):not(.sellers) .keyspecs { display: none; }
 }
+
+/* Phone bottom bar: Call, Chat, Contact (the widget's own bubble is hidden on phones, data-bubble="desktop") */
+.dock { display: none; }
+@media (max-width: 760px) {
+  .dock { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; position: fixed; left: 0; right: 0; bottom: 0; z-index: 45; background: var(--bg); border-top: 1px solid var(--line-2); box-shadow: 0 -6px 20px -12px rgba(28, 25, 23, 0.25); padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); gap: 6px; }
+  .dock > a, .dock > button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; height: 52px; border: 0; border-radius: 12px; background: transparent; color: var(--text-2); font: 600 12px Inter, system-ui, sans-serif; cursor: pointer; }
+  .dock svg { width: 20px; height: 20px; }
+  .dock .dock-call { background: var(--brand); color: #fff; }
+  .dock > a:active, .dock > button:active { background: var(--surface); }
+  .dock .dock-call:active { background: var(--brand-dark); }
+  .foot { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+}
+@media print { .dock { display: none; } }
+
+/* /call: the phone page of sellers with a phone agent */
+.callpage { max-width: 640px; margin: 0 auto; padding: 28px 16px calc(32px + env(safe-area-inset-bottom)); }
+.callpage-head h1 { margin: 4px 0 8px; font-size: 2rem; }
+.callpage-head p { margin: 0 0 14px; color: var(--text-2); }
+.callpage-head .filter { width: 100%; height: 46px; font-size: 16px; padding-left: 14px; margin: 4px 0 6px; }
+.calllist { list-style: none; padding: 0; margin: 18px 0 0; display: grid; gap: 14px; }
+.callcard { border: 1px solid var(--line); border-left: 5px solid var(--brand); border-radius: 16px; padding: 16px; background: var(--bg); display: grid; gap: 12px; box-shadow: 0 2px 10px -6px rgba(28, 25, 23, 0.18); }
+.callcard[hidden] { display: none; }
+.callcard-top { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.callcard-logo { width: 48px; height: 48px; border-radius: 12px; object-fit: contain; background: var(--brand-tint); flex: none; }
+.callcard-logo.initials { display: grid; place-items: center; background: var(--brand); color: #fff; font-weight: 700; font-size: 17px; }
+.callcard-name { min-width: 0; }
+.callcard-name h2 { margin: 0; font-size: 1.1rem; line-height: 1.3; }
+.callcard-name p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+.callcard-topics { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
+.callcard-topics span { font-size: 12.5px; padding: 3px 10px; border-radius: 999px; background: var(--brand-tint); color: var(--text-2); }
+.callcard-call { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 56px; border-radius: 14px; background: var(--brand); color: #fff; font-size: 17px; font-weight: 650; }
+.callcard-call:hover, .callcard-call:active { background: var(--brand-dark); color: #fff; }
+.callcard-call svg { width: 20px; height: 20px; }
+.callcard-call small { font-weight: 500; font-size: 14px; opacity: 0.85; }
+.callcard-site { justify-self: center; font-size: 14px; font-weight: 500; }
+.callpage-foot { text-align: center; margin-top: 28px; }
+@media (min-width: 900px) { .callpage { max-width: 1040px; } .calllist { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* Website | Lead Manager switch: shown only in a browser that has opened the admin (sa_admin cookie). Bottom-left; the chat sits bottom-right. */
 .admin-switch { position: fixed; left: 16px; bottom: 16px; z-index: 40; display: inline-flex; padding: 3px; border: 1px solid #e7e5e4; border-radius: 999px; background: #fff; box-shadow: 0 8px 24px -8px rgba(28, 25, 23, 0.25); font: 500 13px Inter, system-ui, sans-serif; }

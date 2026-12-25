@@ -12,7 +12,9 @@ import { generateBotKey } from "./botKeys.js";
 import { diffLines } from "./diff.js";
 import { activeVersionId, COMMON_SCOPE, recordVersion, sellerScope } from "./promptVersions.js";
 import { defaultSystemTemplate, REQUIRED_PLACEHOLDERS, sharedGuardrails, validateSystemTemplate } from "./prompts.js";
-import { SELLER_KB_TEMPLATE, validateSellerKb } from "./sellerKb.js";
+import { SELLER_KB_TEMPLATE, validateSellerKb, type KbSummary } from "./sellerKb.js";
+import { isZip, PACK_ZIP_LIMIT, parseSellerCard, readSarvamPacks, type SarvamPack } from "./sarvamPack.js";
+import { callNumberFor, callNumberSetting, cleanCallNumber, defaultCallNumber, sellerIdOf } from "./callNumbers.js";
 import { FAQ_LIMIT_BYTES, parseFaq, unknownSellerNames, type FaqStore } from "./faq.js";
 import { isSellerFileKind, SELLER_FILES, type SellerFileKind } from "./sellerFiles.js";
 import { parseSellerFile, sellerConfigSchema, SLUG_RE, type SellerContext, type SellerRegistry } from "./sellers.js";
@@ -365,9 +367,10 @@ const DROPZONE_SCRIPT = `<script>
     zone.addEventListener("file", function (e) {
       var file = e.detail;
       adminShow(out, "busy", "Checking " + file.name + "…");
-      file.text().then(function (text) {
-        try { JSON.parse(text); } catch (err) { throw new Error("This file is not valid JSON: " + err.message); }
-        return fetch(zone.getAttribute("data-upload"), { method: "POST", headers: { "Content-Type": "application/json" }, body: text, credentials: "same-origin" });
+      var zip = /\.zip$/i.test(file.name);
+      (zip ? file.arrayBuffer() : file.text()).then(function (body) {
+        if (!zip) { try { JSON.parse(body); } catch (err) { throw new Error("This file is not valid JSON: " + err.message); } }
+        return fetch(zone.getAttribute("data-upload"), { method: "POST", headers: { "Content-Type": zip ? "application/zip" : "application/json" }, body: body, credentials: "same-origin" });
       }).then(function (res) {
         return res.json().catch(function () { return { ok: false, errors: ["Upload failed (HTTP " + res.status + ")"] }; });
       }).then(function (r) {
@@ -471,6 +474,87 @@ export function mountAdmin(app: Express, d: AdminDeps) {
     fs.renameSync(tmp, file);
   }
 
+  // ---- Sarvam KB zips (src/sarvamPack.ts) ----
+
+  const packSellerId = (p: SarvamPack): string => {
+    const id = (p.companyData as { seller?: { seller_id?: unknown } } | null)?.seller?.seller_id;
+    return id === undefined || id === null ? "" : String(id).trim();
+  };
+
+  /** Stores (or with null removes) the seller card from a Sarvam KB zip. */
+  function saveSellerCard(s: SellerContext, md: string | null) {
+    if (md === null) {
+      fs.rmSync(s.sellerCardFile, { force: true });
+      sellers.setSellerCard(s.config.slug, null);
+      return;
+    }
+    writeAtomic(s.sellerCardFile, md);
+    sellers.setSellerCard(s.config.slug, parseSellerCard(md));
+  }
+
+  const slugOf = (name: string) =>
+    name
+      .toLowerCase()
+      .replace(/\b(private|pvt|limited|ltd|llp|inc)\b\.?/g, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 60)
+      .replace(/-+$/, "");
+
+  const httpUrl = (u: unknown): string | null => {
+    try {
+      const url = new URL(String(u ?? "").trim());
+      return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+    } catch {
+      return null;
+    }
+  };
+
+  interface PackImport {
+    source: string;
+    name?: string;
+    slug?: string;
+    created?: boolean;
+    summary?: KbSummary;
+    warnings?: string[];
+    call?: string | null;
+    errors?: string[];
+  }
+
+  /** Imports one seller from a Sarvam pack: updates the seller with the same seller_id or web address, else adds it. */
+  function importPack(p: SarvamPack): PackImport {
+    const kb = validateSellerKb(p.companyData);
+    if (!kb.ok) return { source: p.source, errors: kb.errors };
+    const company = kb.kb.seller;
+    const name = String(company.company_name ?? "").trim();
+    const id = packSellerId(p);
+    let s = id ? sellers.list().find((x) => sellerIdOf(x) === id) : undefined;
+    const slug = slugOf(name);
+    if (!s && slug) s = sellers.get(slug) ?? undefined;
+    let created = false;
+    if (s) {
+      writeAtomic(s.uploadedKbFile, JSON.stringify(p.companyData));
+      sellers.setUploadedKb(s.config.slug, kb.kb);
+    } else {
+      const site = httpUrl(company.website_url) ?? httpUrl(kb.kb.products.find((x) => httpUrl(x.product_url))?.product_url);
+      const errors: string[] = [];
+      if (name.length < 2) errors.push("seller.company_name is missing");
+      if (!SLUG_RE.test(slug)) errors.push(`can't make a web address from "${name}"`);
+      if (!site) errors.push("seller.website_url (or a product_url) is needed for the seller's website link");
+      if (errors.length) return { source: p.source, name, errors };
+      const logo = httpUrl(company.logo_url);
+      const cfg = sellerConfigSchema.parse({ name: name.slice(0, 120), slug, siteUrl: site, allowedOrigins: [new URL(site!).origin], ...(logo ? { logoUrl: logo } : {}) });
+      const dir = path.join(sellers.dataRootDir(), cfg.slug);
+      writeAtomic(path.join(dir, "seller_kb.json"), JSON.stringify(p.companyData));
+      writeAtomic(path.join(dir, "seller.json"), JSON.stringify(cfg, null, 2) + "\n");
+      s = sellers.addSeller(cfg, kb.kb);
+      created = true;
+    }
+    saveSellerCard(s, p.sellerMd);
+    const call = callNumberFor(s, d.db.getSetting(callNumberSetting(s.config.slug)));
+    return { source: p.source, name: s.config.name, slug: s.config.slug, created, summary: kb.summary, warnings: kb.warnings, call };
+  }
+
   // ---- Sellers ----
 
   function crawlBadge(s: SellerContext): string {
@@ -551,9 +635,9 @@ export function mountAdmin(app: Express, d: AdminDeps) {
           : ""
       }`,
       dropzone: `<div class="dropzone" id="dz-kb" hidden data-upload="/admin/sellers/${slug}/kb" data-slug="${slug}" data-done="/admin/sellers/${slug}?kb=1">
-    <input type="file" accept=".json,application/json" aria-label="${u ? "Replace" : "Upload"} the knowledge base JSON for ${esc(s.config.name)}">
-    <div class="dz-text">Drop a JSON file here or <b>choose a file</b> to ${u ? "replace" : "upload"} the knowledge base</div>
-    <span class="dz-sub">Seller export version 5.0 or 3.0</span>
+    <input type="file" accept=".json,application/json,.zip,application/zip" aria-label="${u ? "Replace" : "Upload"} the knowledge base JSON or Sarvam KB zip for ${esc(s.config.name)}">
+    <div class="dz-text">Drop a JSON or zip file here or <b>choose a file</b> to ${u ? "replace" : "upload"} the knowledge base</div>
+    <span class="dz-sub">Seller export version 5.0 or 3.0, or the seller's Sarvam KB zip (its company_data.json and seller.md)</span>
   </div>`,
     });
     const hints: Record<SellerFileKind, string> = {
@@ -871,6 +955,10 @@ ${s.source === "admin" ? `<form method="post" action="/admin/sellers/${slug}/del
     if (q("kb")) return `<div class="flash ok">✓ The knowledge base was updated.</div>`;
     if (q("crawl")) return `<div class="flash ok">Re-crawl started. It takes a few minutes; refresh this page to see the result.</div>`;
     if (q("key") === "revoked") return `<div class="flash ok">✓ Key revoked.</div>`;
+    if (q("call")) {
+      const n = callNumberFor(s, db.getSetting(callNumberSetting(s.config.slug)));
+      return `<div class="flash ok">✓ Phone agent: ${n ? `the Call buttons dial ${esc(n)}` : "Call buttons turned off"}.</div>`;
+    }
     if (q("voice")) {
       const what: Record<string, string> = { off: "calls turned off", saved: "agent saved", setup: "the agent now uses this bot (Custom LLM, system prompt, first message, backup LLM off). Try a call", "price-on": "calls will say the listed rate, as indicative", "price-off": "calls won't say any price" };
       return `<div class="flash ok">✓ Voice: ${what[q("voice")] ?? "saved"}.</div>`;
@@ -900,7 +988,7 @@ ${sellerFlash(s, req.query)}
 ${summaryCard(s, st, persona)}
 <div class="cols">
   <div class="cols-main">${attentionCard(s, persona)}${sourcesCard(s)}${mappingCard(s)}${catalogueCard(s, st)}${unansweredCard(s)}</div>
-  <aside class="cols-aside">${engineCard(s)}${voiceCard(s, origin, agentCheck)}${keysCard(s, origin, st.keys)}${personaCard(s, persona)}${dangerCard(s)}</aside>
+  <aside class="cols-aside">${engineCard(s)}${phoneAgentCard(s)}${voiceCard(s, origin, agentCheck)}${keysCard(s, origin, st.keys)}${personaCard(s, persona)}${dangerCard(s)}</aside>
 </div>
 <p class="note">Bot slug <code>${slug}</code> · website <a href="/s/${slug}/" target="_blank" rel="noopener">/s/${slug}/</a></p>
 ${VIEWER_DIALOG}
@@ -990,6 +1078,18 @@ ${LIST_SCRIPT}${DROPZONE_SCRIPT}`,
         "Add seller",
         `${crumbs(["Sellers", "/admin"], "Add a seller")}
 <div class="page-head"><div><h1>Add a seller</h1><p class="muted">Upload the seller's knowledge base JSON. Their website, chat assistant and lead capture go live straight away; no deploy needed.</p></div></div>
+<section class="panel" id="import-zip">
+  <div class="field">
+    <label>Sarvam KB zip: one or more sellers at once</label>
+    <div class="dropzone" id="zip-drop">
+      <input type="file" accept=".zip,application/zip" aria-label="Sarvam KB zip">
+      <div class="dz-text">Drop the Sarvam KB zip here or <b>choose a file</b></div>
+      <span class="dz-sub">Each seller folder's company_data.json becomes its knowledge base and seller.md its website card. A seller already here (same seller ID or web address) is updated. Phone agent numbers are set from the seller ID.</span>
+    </div>
+    <div class="dz-result" id="zip-result" aria-live="polite"></div>
+  </div>
+</section>
+<p class="muted or-line">Or add one seller from its knowledge base JSON:</p>
 <form class="panel" id="add-seller" novalidate>
   <div class="field">
     <label>1. Knowledge base JSON</label>
@@ -1019,6 +1119,25 @@ ${DROPZONE_SCRIPT}
   var taken = ${taken};
   var kb = null, slugEdited = false;
   var $ = function (id) { return document.getElementById(id); };
+  $("zip-drop").addEventListener("file", function (e) {
+    var out = $("zip-result"), file = e.detail;
+    if (!/\.zip$/i.test(file.name)) return adminShow(out, "err", "Choose a .zip file.");
+    adminShow(out, "busy", "Importing " + file.name + "…");
+    file.arrayBuffer().then(function (body) {
+      return fetch("/admin/sellers/import", { method: "POST", headers: { "Content-Type": "application/zip" }, body: body, credentials: "same-origin" });
+    }).then(function (res) {
+      return res.json().catch(function () { return { ok: false, errors: ["Upload failed (HTTP " + res.status + ")"] }; });
+    }).then(function (r) {
+      if (!r.results) return adminShow(out, "err", "Not imported. Fix these and try again:", r.errors);
+      var lines = r.results.map(function (x) {
+        if (x.errors) return "✗ " + (x.name || x.source) + ": " + x.errors.join("; ");
+        return "✓ " + x.name + " (" + (x.created ? "added" : "updated") + "): " + x.summary.products + " products, " + x.summary.categories + " categories" + (x.call ? " · Call " + x.call : " · no phone agent");
+      }).concat((r.skipped || []).map(function (m) { return "Skipped " + m; }));
+      var ok = r.results.filter(function (x) { return !x.errors; }).length;
+      adminShow(out, r.ok ? "ok" : "err", ok + " of " + r.results.length + " seller" + (r.results.length === 1 ? "" : "s") + " imported. Live now.", lines);
+      if (r.ok) taken = taken.concat(r.results.map(function (x) { return x.slug; }).filter(Boolean));
+    }).catch(function (err) { adminShow(out, "err", err.message); });
+  });
   function slugify(s) {
     return String(s || "").toLowerCase().replace(/\\b(private|pvt|limited|ltd|llp|inc)\\b\\.?/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60).replace(/-+$/, "");
   }
@@ -1126,6 +1245,24 @@ ${DROPZONE_SCRIPT}
     writeAtomic(path.join(dir, "seller.json"), JSON.stringify(cfg.data, null, 2) + "\n");
     const s = sellers.addSeller(cfg.data, kb.kb);
     res.json({ ok: true, slug: s.config.slug, summary: kb.summary, warnings: kb.warnings });
+  });
+
+  // A Sarvam KB zip with one or more sellers: each is added, or updated when it already exists.
+  app.post("/admin/sellers/import", requireAdmin, sameOriginPost, express.raw({ type: "*/*", limit: PACK_ZIP_LIMIT }), (req, res) => {
+    const r = readSarvamPacks(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0));
+    if (!r.ok) {
+      res.status(400).json({ ok: false, errors: r.errors });
+      return;
+    }
+    const results = r.packs.map((p) => {
+      try {
+        return importPack(p);
+      } catch (err) {
+        console.error(`[admin] Sarvam import failed for ${p.source}`, err);
+        return { source: p.source, errors: [(err as Error).message] } as PackImport;
+      }
+    });
+    res.json({ ok: results.some((x) => !x.errors), results, skipped: r.skipped });
   });
 
   app.post("/admin/sellers/:seller/delete", requireAdmin, sameOriginPost, (req, res) => {
@@ -1333,6 +1470,24 @@ ${DROPZONE_SCRIPT}
 </section>`;
   }
 
+  /** The Phone agent card: the number the website's Call buttons and /call dial (src/callNumbers.ts). */
+  function phoneAgentCard(s: SellerContext): string {
+    const slug = esc(s.config.slug);
+    const setting = db.getSetting(callNumberSetting(s.config.slug));
+    const number = callNumberFor(s, setting);
+    const def = defaultCallNumber(s);
+    const from = setting === "off" ? "Turned off" : setting ? "Set here" : def ? `Default for seller ID ${esc(sellerIdOf(s))}` : "Not set";
+    return `<section class="card card-aside" id="phone-agent">
+  <div class="card-head"><div><h2>Phone agent</h2></div>${badge(number ? "On" : "Off", number ? "ok" : "")}</div>
+  <p class="card-desc">When set, the website and <a href="/call">/call</a> show a <b>Call</b> button that dials this number, where the seller's phone agent answers. The chat's mic (in-browser voice) is hidden for this seller; typed chat stays.</p>
+  <form class="voice-form" method="post" action="/admin/sellers/${slug}/call-number">
+    <label for="call-number" class="lbl">Agent phone number</label>
+    <div class="input-row"><input id="call-number" type="tel" name="number" maxlength="24" value="${esc(number ?? "")}" placeholder="+91 79658 64704" inputmode="tel"><button class="btn primary" type="submit">Save</button></div>
+    <span class="small muted">${from}${number ? ` · <a href="/s/${slug}/">See the website</a>` : ""}. Clear the box and save to turn the Call button off${def && setting ? `; <button class="linkish" type="submit" name="reset" value="1">use the default ${esc(def)}</button>` : ""}.</span>
+  </form>
+</section>`;
+  }
+
   /** Questions the bot couldn't answer in this seller's enquiries: candidates for the FAQ. */
   function unansweredCard(s: SellerContext): string {
     const rows = db.unansweredQuestions(s.config.slug, 50);
@@ -1346,6 +1501,23 @@ ${DROPZONE_SCRIPT}
   ${list}
 </section>`;
   }
+
+  app.post("/admin/sellers/:seller/call-number", requireAdmin, sameOriginPost, express.urlencoded({ extended: false, limit: "1kb" }), (req, res) => {
+    const s = sellers.get(String(req.params.seller));
+    if (!s) return notFound(res);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const typed = String(body.number ?? "").trim();
+    let value: string;
+    if (body.reset === "1") value = "";
+    else if (!typed) value = defaultCallNumber(s) ? "off" : "";
+    else {
+      const n = cleanCallNumber(typed);
+      if (!n) return void res.status(400).send(shell("Phone agent", `<div class="panel empty">"${esc(typed)}" isn't a phone number: use 10 to 15 digits, like +91 79658 64704. <a href="/admin/sellers/${esc(s.config.slug)}#phone-agent">Back</a></div>`));
+      value = n === defaultCallNumber(s) ? "" : n;
+    }
+    db.setSetting(callNumberSetting(s.config.slug), value);
+    res.redirect(303, `/admin/sellers/${encodeURIComponent(s.config.slug)}?call=saved#phone-agent`);
+  });
 
   app.post("/admin/sellers/:seller/voice-price", requireAdmin, sameOriginPost, express.urlencoded({ extended: false, limit: "1kb" }), (req, res) => {
     const s = sellers.get(String(req.params.seller));
@@ -1506,19 +1678,38 @@ ${preview}
     res.json(seller.uploaded.view.kb);
   });
 
-  // Upload: the raw JSON is the request body (the /admin page reads the file and posts it).
-  app.post("/admin/sellers/:seller/kb", requireAdmin, sameOriginPost, express.text({ type: "*/*", limit: "40mb" }), (req, res) => {
+  // Upload: the raw JSON is the request body (the /admin page reads the file and posts it), or a
+  // Sarvam KB zip: its company_data.json is the KB and its seller.md the website's seller card.
+  app.post("/admin/sellers/:seller/kb", requireAdmin, sameOriginPost, express.raw({ type: "*/*", limit: "40mb" }), (req, res) => {
     const seller = sellerParam(req);
     if (!seller) {
       res.status(404).json({ ok: false, errors: ["Unknown seller"] });
       return;
     }
+    const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
     let data: unknown;
-    try {
-      data = JSON.parse(typeof req.body === "string" ? req.body : "");
-    } catch (err) {
-      res.status(400).json({ ok: false, errors: [`Not valid JSON: ${(err as Error).message}`] });
-      return;
+    let sellerMd: string | null | undefined;
+    if (isZip(buf)) {
+      const r = readSarvamPacks(buf);
+      if (!r.ok) {
+        res.status(400).json({ ok: false, errors: r.errors });
+        return;
+      }
+      const id = sellerIdOf(seller);
+      const pack = r.packs.length === 1 ? r.packs[0] : r.packs.find((p) => id && packSellerId(p) === id);
+      if (!pack) {
+        res.status(400).json({ ok: false, errors: [`The zip holds ${r.packs.length} sellers and none has this seller's id${id ? ` (${id})` : ""}. Upload it on Add seller to import them all.`] });
+        return;
+      }
+      data = pack.companyData;
+      sellerMd = pack.sellerMd;
+    } else {
+      try {
+        data = JSON.parse(buf.toString("utf8").replace(/^\uFEFF/, ""));
+      } catch (err) {
+        res.status(400).json({ ok: false, errors: [`Not valid JSON: ${(err as Error).message}`] });
+        return;
+      }
     }
     const result = validateSellerKb(data);
     if (!result.ok) {
@@ -1527,6 +1718,7 @@ ${preview}
     }
     writeAtomic(seller.uploadedKbFile, JSON.stringify(data));
     sellers.setUploadedKb(seller.config.slug, result.kb);
+    if (sellerMd !== undefined) saveSellerCard(seller, sellerMd);
     res.json({ ok: true, summary: result.summary, warnings: result.warnings });
   });
 
