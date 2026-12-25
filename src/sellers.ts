@@ -14,6 +14,7 @@ import { loadKnowledgeBase, renderProductCard, sitemapUrls, type KnowledgeBase, 
 import type { SellerPersona } from "./db.js";
 import { defaultSystemTemplate, renderSystemPrompt, sharedGuardrails } from "./prompts.js";
 import { KbView, knowledgeFromKb, validateSellerKb, type KbSummary, type SellerKb } from "./sellerKb.js";
+import { parseSellerCard, type SellerCard } from "./sarvamPack.js";
 import {
   fillCardIsqs,
   matchingMcats,
@@ -150,6 +151,22 @@ export interface SellerContext {
   mapping: KnowledgeMapping | null;
   /** The uploaded product cards, found per turn: their must-ask specs are the bot's spec questions (KB JSON sellers only). */
   cardIndex: CardIndex | null;
+  /** The seller card (seller.md) from a Sarvam KB zip: the website's "Sells" groups and "Seller's answers". Website only. */
+  sellerCard: SellerCard | null;
+  /** Where seller.md is stored: DATA_DIR/sellers/<slug>/seller.md. */
+  sellerCardFile: string;
+  /** The phone agent's number for the Call buttons (src/callNumbers.ts); refreshed from the setting on each page view. */
+  callNumber: string | null;
+}
+
+/** The stored seller.md, parsed; null when there is none or it can't be read. */
+function readSellerCard(file: string): SellerCard | null {
+  try {
+    return fs.existsSync(file) ? parseSellerCard(fs.readFileSync(file, "utf8")) : null;
+  } catch (err) {
+    console.error(`[sellers] ignoring ${file}: ${(err as Error).message}`);
+    return null;
+  }
 }
 
 function readJsonFile(file: string, errors: string[]): unknown {
@@ -298,8 +315,12 @@ export class SellerRegistry {
       terms: { names: [], mcatIds: new Set() },
       mapping: null,
       cardIndex: null,
+      sellerCard: null,
+      sellerCardFile: path.join(dataDir, "seller.md"),
+      callNumber: null,
     };
     s.files = readSellerFiles(s.filesDir, config.slug);
+    s.sellerCard = readSellerCard(s.sellerCardFile);
     this.sellers.set(config.slug, s);
     this.compose(s);
     return s;
@@ -356,6 +377,12 @@ export class SellerRegistry {
       s.sitemapPages = s.sitemapList.length;
     }
     this.compose(s);
+  }
+
+  /** Sets (or with null removes) the seller card from a Sarvam KB zip. The caller stores seller.md. Website only: the prompt doesn't change. */
+  setSellerCard(slug: string, card: SellerCard | null) {
+    const s = this.sellers.get(slug);
+    if (s) s.sellerCard = card;
   }
 
   /** Sets (or with null removes) one extra file and rebuilds the seller's knowledge. The caller stores the file. */

@@ -24,6 +24,8 @@
   var script = document.currentScript || document.querySelector('script[src*="widget.js"]');
   var ds = (script && script.dataset) || {};
   var API = (ds.api || (script ? new URL(script.src, location.href).origin : "")).replace(/\/$/, "");
+  /** Shown when the server answers with a page instead of JSON (a restart after a deploy takes about 30 s). */
+  var RESTARTING = "The server is restarting. Please try again in a minute.";
   var DEMO = ds.demo === "true";
   var TTL = 2 * 60 * 60 * 1000;
 
@@ -80,6 +82,8 @@
   host.setAttribute("data-seller-chat", "");
   document.body.appendChild(host);
   var root = host.attachShadow({ mode: "open" });
+  // data-bubble="desktop": the page has its own Chat button on phones (the seller site's bottom bar), so the round bubble shows on wider screens only.
+  if (ds.bubble === "desktop") host.setAttribute("data-bubble", "desktop");
 
   var ICON = { mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>', send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></svg>', micOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 9.3V6a3 3 0 0 0-5.7-1.3"/><path d="M9 9v2a3 3 0 0 0 5.1 2.1"/><path d="M17 16.9A7 7 0 0 1 5 11"/><path d="M19 11a7 7 0 0 1-.3 2"/><path d="M12 18v3"/><path d="M3 3l18 18"/></svg>', chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8"/><path d="M8 13h5"/></svg>', down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>', hang: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.7 13.3a16 16 0 0 0 3.4 2.6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.4 19.4 0 0 1-3.3-2.7m-2.8-3.6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9"/><path d="M22 2 2 22"/></svg>' };
   root.innerHTML =
@@ -179,6 +183,7 @@
     ".vs .vbtn.end{background:#d93b3b;color:#fff}.vs .vbtn.end:hover{background:#c22f2f}.vs .vbtn[aria-pressed=true]{background:#1c1917;color:#fff}" +
     ".vs .vbtn .nd{position:absolute;top:5px;right:5px;width:11px;height:11px;border-radius:50%;background:#ea7650;border:2px solid #faf8f5}.vs .vbtn .nd[hidden]{display:none}" +
     "@media (prefers-reduced-motion:reduce){.orb{transform:none!important;transition:none}.orb.connecting,.orb.thinking::after{animation:none}}" +
+    "@media (max-width:760px){:host([data-bubble=desktop]) .bubble{display:none}}" +
     "@media (max-width:480px){.panel,:host([data-pos=left]) .panel{left:0;right:0;top:0;bottom:0;width:100vw;max-width:100vw;height:100%;max-height:100%;border-radius:0;border:0}.bubble{right:16px;bottom:16px}:host([data-pos=left]) .bubble{left:16px}}" +
     "</style>" +
     '<button class="bubble" aria-label="Chat with us" aria-expanded="false" hidden><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span><span class="bl">Ask our AI assistant</span></button>' +
@@ -650,7 +655,7 @@
               throw new Error(j.error || "Request failed");
             },
             function () {
-              throw new Error("Request failed");
+              throw new Error(RESTARTING);
             },
           );
         }
@@ -796,10 +801,16 @@
       body: JSON.stringify({ chatSessionId: state.sessionId }),
     })
       .then(function (r) {
-        return r.json().then(function (j) {
-          if (!r.ok) throw new Error(j.error || "The call could not be started.");
-          return j;
-        });
+        return r.json().then(
+          function (j) {
+            if (!r.ok) throw new Error(j.error || "The call could not be started.");
+            return j;
+          },
+          function () {
+            // Not JSON: the host's own error page, e.g. while the server restarts after a deploy.
+            throw new Error(RESTARTING);
+          },
+        );
       })
       .then(function (s) {
         if (call !== me) return null;

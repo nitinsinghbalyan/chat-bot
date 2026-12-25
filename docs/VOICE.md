@@ -162,6 +162,10 @@ The Custom LLM endpoint is authenticated with the seller's own bot key, as the B
 
 **Calls don't start: "Key lacks permission"** (Dec 18). A new key made with **Restrict key** on but without **ElevenLabs Agents: Write** is valid, yet ElevenLabs refuses the call link with `401 missing_permissions … convai_write`. The Voice card shows **Key lacks permission** with the permission's name, `/health` has `voice.keyProblem: "permission"` (`"invalid"` for a bad key), and Render logs the fix once. To fix it, edit that key in ElevenLabs and set ElevenLabs Agents to **Write** (or turn off Restrict key). The key's value doesn't change, so Render needs no update. Set up the agent for me needs the same permission.
 
+**Calls stop after the greeting: Anthropic rejects the key** (Dec 18). The call connects and the agent says its first message, but this bot can't write a reply because Anthropic answers `401 invalid x-api-key` to `ANTHROPIC_API_KEY`. Typed chat breaks the same way: buyers get the fallback message. Render logs `[llm] Anthropic rejected ANTHROPIC_API_KEY …` once (and `[voice] cache warm … failed: 401` at each call start), every admin page shows a red line at the top, and `/health` has `llm.keyRejected: true`. To fix it, create a new key in the Claude Console and replace `ANTHROPIC_API_KEY` on Render. The warning clears on the next successful reply.
+
+**"The server is restarting"** in the chat or on a call start means the request reached Render while the service restarted after a deploy or an env change. This takes about 30 s, because a service with a disk has no zero-downtime deploys. Try again a minute later.
+
 ## Known limits
 
 - Phone-line calls (Twilio, SIP) aren't wired; calls start from the seller's page in a browser.
