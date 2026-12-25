@@ -21,6 +21,7 @@ import { mountChats } from "./adminChats.js";
 import { leadManagerPath, mountLeadManager } from "./adminLeadManager.js";
 import { backupName, RESTORE_LIMIT_BYTES, stageRestore, writeBackup } from "./backup.js";
 import { buildCommit, config, paths } from "./config.js";
+import { llmKey } from "./llmKey.js";
 import { isJevMode, JEV_MODE_SETTING, type JevMode, type JevService } from "./jev.js";
 import { engineSetting, isReplyEngine, type ReplyEngine } from "./jevEngine.js";
 import { agentExpect, VOICE_MODEL_ID, VOICE_PROMPT_LINE, voiceAgentSetting, voiceGreeting, voicePriceSetting } from "./voice.js";
@@ -135,7 +136,7 @@ function shell(title: string, body: string, active: Nav = ""): string {
 <nav class="side-nav" aria-label="Primary">${link("sellers", "/admin", "Sellers", "store", n.sellers)}${link("leads", "/admin/leads", "Leads", "inbox", n.leads)}${link("chats", "/admin/chats", "Chats", "chat", n.chats)}${link("prompts", "/admin/prompts", "Common prompts", "doc")}</nav>
 <a class="nav side-pub" href="/" target="_blank" rel="noopener">${icon("globe", 18)}<span class="nav-label">Public site</span>${icon("external", 14)}</a>
 </aside>
-<main class="wrap">${body}</main>
+<main class="wrap">${llmKey.rejectedAt !== null ? `<p class="small warn-text key-rejected" role="alert">Anthropic rejected <code>ANTHROPIC_API_KEY</code>, so the bot can't reply: buyers get the fallback message in chat and calls stop after the greeting. Create a new key in the Claude Console and replace <code>ANTHROPIC_API_KEY</code> on Render.</p>` : ""}${body}</main>
 </div>
 </body></html>`;
 }

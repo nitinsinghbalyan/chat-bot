@@ -24,6 +24,8 @@
   var script = document.currentScript || document.querySelector('script[src*="widget.js"]');
   var ds = (script && script.dataset) || {};
   var API = (ds.api || (script ? new URL(script.src, location.href).origin : "")).replace(/\/$/, "");
+  /** Shown when the server answers with a page instead of JSON (a restart after a deploy takes about 30 s). */
+  var RESTARTING = "The server is restarting. Please try again in a minute.";
   var DEMO = ds.demo === "true";
   var TTL = 2 * 60 * 60 * 1000;
 
@@ -650,7 +652,7 @@
               throw new Error(j.error || "Request failed");
             },
             function () {
-              throw new Error("Request failed");
+              throw new Error(RESTARTING);
             },
           );
         }
@@ -796,10 +798,16 @@
       body: JSON.stringify({ chatSessionId: state.sessionId }),
     })
       .then(function (r) {
-        return r.json().then(function (j) {
-          if (!r.ok) throw new Error(j.error || "The call could not be started.");
-          return j;
-        });
+        return r.json().then(
+          function (j) {
+            if (!r.ok) throw new Error(j.error || "The call could not be started.");
+            return j;
+          },
+          function () {
+            // Not JSON: the host's own error page, e.g. while the server restarts after a deploy.
+            throw new Error(RESTARTING);
+          },
+        );
       })
       .then(function (s) {
         if (call !== me) return null;

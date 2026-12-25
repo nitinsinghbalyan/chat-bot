@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type Anthropic from "@anthropic-ai/sdk";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { runTurn, warmCache, type TurnResult } from "./claude.js";
+import { llmKey } from "./llmKey.js";
 import { engineSetting, isReplyEngine, runJevTurn, type ReplyEngine } from "./jevEngine.js";
 import { mountVoice, voiceAgentSetting, voicePriceSetting } from "./voice.js";
 import { VoiceAgents } from "./voiceAgent.js";
@@ -175,6 +176,8 @@ export function createApp(deps: AppDeps) {
       ok: true,
       build,
       model: config.BOT_MODEL,
+      // Anthropic refusing ANTHROPIC_API_KEY (every reply is then the canned fallback); the key never shows.
+      ...(llmKey.rejectedAt !== null ? { llm: { keyRejected: true } } : {}),
       jev: { mode: jev.mode(), key: jev.hasKey, model: jev.model },
       // Whether calls can start: the ElevenLabs key is set (never its value), and which sellers have an agent id.
       voice: { key: !!(deps.elevenLabsApiKey ?? config.ELEVENLABS_API_KEY), agents: sellers.list().filter((s) => !!db.getSetting(voiceAgentSetting(s.config.slug))).map((s) => s.config.slug), notUsingBot: [...voiceAgents.notUsingBot], ...(voiceAgents.keyRejectedAt !== null ? { keyRejected: true, keyProblem: voiceAgents.keyProblem?.kind ?? "invalid" } : {}) },

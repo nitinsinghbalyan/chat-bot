@@ -4,6 +4,7 @@ import { formatCatalogueHits } from "./catalogue.js";
 import { formatFaqHits, type FaqIndex } from "./faq.js";
 import { currentPlan, isqForOptions, markAsked, specQuestionsText, updateCategory, type IsqSource } from "./isqTracker.js";
 import { config } from "./config.js";
+import { llmKey } from "./llmKey.js";
 import type { CatalogueEntry } from "./crawler.js";
 import { OutputFilter, REPLACEMENTS, type Intervention } from "./guardrails.js";
 import type { KnowledgeBase } from "./kb.js";
@@ -106,7 +107,11 @@ export async function warmCache(client: Anthropic, systemPrompt: string, model =
     tools: voiceToolDefinitions,
     tool_choice: { type: "auto" },
     output_config: { effort: config.BOT_EFFORT },
+  }).catch((err: unknown) => {
+    llmKey.failed(err);
+    throw err;
   });
+  llmKey.ok();
   return { cacheRead: r.usage.cache_read_input_tokens ?? 0, cacheWrite: r.usage.cache_creation_input_tokens ?? 0 };
 }
 
@@ -343,6 +348,7 @@ export async function runTurn(
         }
       }
       const final = await stream.finalMessage();
+      llmKey.ok();
       const latencyMs = Date.now() - started;
       const firstTokenMs = firstTokenAt === null ? null : firstTokenAt - started;
       emit(filter.flush());
@@ -455,6 +461,7 @@ export async function runTurn(
     }
   } catch (err) {
     logApiError(err);
+    llmKey.failed(err);
     gen?.update({ level: "ERROR", statusMessage: apiErrorMessage(err) });
     gen?.end();
     const canned = !shown.trim();
