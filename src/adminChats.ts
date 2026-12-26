@@ -27,7 +27,7 @@ export interface ChatsDeps {
 
 const SEARCH_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>';
 
-export const SOURCE_LABEL: Record<ChatSource, string> = { website: "Website", embedded: "Embedded", api: "Bot API", voice: "Voice call", test: "Test run" };
+export const SOURCE_LABEL: Record<ChatSource, string> = { website: "Website", embedded: "Embedded", api: "Bot API", voice: "Voice call", test: "Test run", sarvam: "Sarvam call" };
 const PER_PAGE = 50;
 
 const usd = (n: number) => (n === 0 ? "$0" : n < 0.01 ? `$${n.toFixed(5)}` : n < 1 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`);
@@ -309,12 +309,15 @@ ${pager}`,
         const chips = t.chips.length ? `<div class="reply-chips">${t.chips.map((c) => `<span>${esc(c)}</span>`).join("")}</div>` : "";
         const cards = t.cards.length ? `<div class="shared">${t.cards.map((c) => `<span>${esc(c.type)}: ${esc(c.title)}</span>`).join("")}</div>` : "";
         const summary = t.summary
-          ? `<div class="chat-summary"><b>Summary card</b>${t.summary.rows.length ? `<dl>${t.summary.rows.map((r) => `<dt>${esc(r.label)}</dt><dd>${esc(r.value)}</dd>`).join("")}</dl>` : ""}${t.summary.note ? `<p class="muted small">${esc(t.summary.note)}</p>` : ""}</div>`
+          ? `<div class="chat-summary"><b>${chat.source === "sarvam" ? "Call details (from the agent)" : "Summary card"}</b>${t.summary.rows.length ? `<dl>${t.summary.rows.map((r) => `<dt>${esc(r.label)}</dt><dd>${esc(r.value)}</dd>`).join("")}</dl>` : ""}${t.summary.note ? `<p class="muted small">${esc(t.summary.note)}</p>` : ""}</div>`
           : "";
         const totalMs = t.calls.reduce((a: number, c: any) => a + (c.latencyMs ?? 0), 0);
         const details = `<details class="turn-details"><summary>${t.calls.length} model ${t.calls.length === 1 ? "call" : "calls"} · ${usd(t.costUsd)} · ${ms(totalMs)}${t.fallback ? ' · <span class="warn-text">fallback reply</span>' : ""}</summary>${callsTable(t.calls)}${picksLine(rt[i]!, chat.expectedProduct)}${t.traceId ? `<p class="muted small">Trace <code>${esc(t.traceId)}</code></p>` : ""}</details>`;
-        return `<div class="msg buyer"><div class="meta">Buyer · turn ${t.turn} · ${esc(d.fmtIST(t.at))}</div>${esc(t.buyer)}</div>
-<div class="msg bot"><div class="meta">Assistant</div>${esc(t.reply)}${chips}${cards}${summary}</div>${details}`;
+        // A Sarvam call has no model calls of ours, and its first turn is the agent's greeting.
+        const sarvam = chat.source === "sarvam";
+        const buyer = sarvam && !t.buyer ? "" : `<div class="msg buyer"><div class="meta">Buyer · turn ${t.turn} · ${esc(d.fmtIST(t.at))}</div>${esc(t.buyer)}</div>`;
+        return `${buyer}
+<div class="msg bot"><div class="meta">${sarvam ? "Sarvam agent" : "Assistant"}</div>${esc(t.reply)}${chips}${cards}${summary}</div>${sarvam ? "" : details}`;
       })
       .join("");
     res.send(

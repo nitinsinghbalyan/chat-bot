@@ -157,6 +157,8 @@ export interface SellerContext {
   sellerCardFile: string;
   /** The phone agent's number for the Call buttons (src/callNumbers.ts); refreshed from the setting on each page view. */
   callNumber: string | null;
+  /** What the seller's Sarvam agent offers on its pages (src/sarvam.ts); refreshed on each page view, null when neither. */
+  callOffer: { web: boolean; callback: boolean } | null;
 }
 
 /** The stored seller.md, parsed; null when there is none or it can't be read. */
@@ -318,6 +320,7 @@ export class SellerRegistry {
       sellerCard: null,
       sellerCardFile: path.join(dataDir, "seller.md"),
       callNumber: null,
+      callOffer: null,
     };
     s.files = readSellerFiles(s.filesDir, config.slug);
     s.sellerCard = readSellerCard(s.sellerCardFile);

@@ -8,3 +8,6 @@ data/
 # Simulation runs and the local simulator config (Test keys come from env vars; paths point at seller files)
 runs/
 sim.config.json
+
+# Built by npm run build:vendor (Sarvam Web SDK bundle)
+public/vendor/

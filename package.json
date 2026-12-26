@@ -7,7 +7,8 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "start": "node dist/src/server.js",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && npm run build:vendor",
+    "build:vendor": "esbuild node_modules/@sarvam/voice-agents-sdk/dist/browser.js --bundle --format=iife --global-name=SarvamVA --platform=browser --target=es2019 --minify --legal-comments=none --pure:console.log --log-level=warning --outfile=public/vendor/sarvam-sdk.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "crawl": "tsx scripts/crawl.ts",
@@ -33,6 +34,7 @@
     "@opentelemetry/otlp-exporter-base": "^0.223.0",
     "@opentelemetry/sdk-trace-base": "^2.12.0",
     "@opentelemetry/sdk-trace-node": "^2.12.0",
+    "@sarvam/voice-agents-sdk": "0.0.42",
     "better-sqlite3": "^13.0.3",
     "cheerio": "^1.2.0",
     "dotenv": "^18.0.6",
@@ -46,6 +48,7 @@
     "@types/better-sqlite3": "^9.6.0",
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.4",
+    "esbuild": "^0.28.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.0.3"

@@ -28,6 +28,7 @@ import { isJevMode, JEV_MODE_SETTING, type JevMode, type JevService } from "./je
 import { engineSetting, isReplyEngine, type ReplyEngine } from "./jevEngine.js";
 import { agentExpect, VOICE_MODEL_ID, VOICE_PROMPT_LINE, voiceAgentSetting, voiceGreeting, voicePriceSetting } from "./voice.js";
 import type { AgentCheck, VoiceAgents } from "./voiceAgent.js";
+import { cleanSarvamForm, sarvamSetting, type Sarvam } from "./sarvam.js";
 import { langfuseSessionUrl, type ConnectionTest, type TracingStatus } from "./tracing.js";
 
 /** Maximum characters for each brand persona prompt. */
@@ -54,6 +55,8 @@ export interface AdminDeps {
   restart?: () => void;
   /** Reads and sets up the sellers' ElevenLabs agents (src/voiceAgent.ts) for the Voice card. */
   voiceAgents?: VoiceAgents;
+  /** Sarvam Voice Agents (src/sarvam.ts): the seller page's Sarvam agent card, its Check and Import calls. */
+  sarvam?: Sarvam;
 }
 
 /** Quotes a CSV cell and defuses spreadsheet formulas (a buyer could type "=HYPERLINK(...)"). */
@@ -959,6 +962,9 @@ ${s.source === "admin" ? `<form method="post" action="/admin/sellers/${slug}/del
       const n = callNumberFor(s, db.getSetting(callNumberSetting(s.config.slug)));
       return `<div class="flash ok">✓ Phone agent: ${n ? `the Call buttons dial ${esc(n)}` : "Call buttons turned off"}.</div>`;
     }
+    if (q("sarvam") === "saved") return `<div class="flash ok">✓ Sarvam agent saved. Use <b>Check</b> to test it.</div>`;
+    if (q("sarvam") === "off") return `<div class="flash ok">✓ Sarvam agent removed: the Call buttons dial the number again.</div>`;
+    if (q("sarvam") === "synced") return `<div class="flash ok">✓ Calls read from Sarvam: ${esc(q("n") || "0")} new. <a href="/admin/chats?seller=${esc(s.config.slug)}&amp;tag=sarvam">See them in Chats</a></div>`;
     if (q("voice")) {
       const what: Record<string, string> = { off: "calls turned off", saved: "agent saved", setup: "the agent now uses this bot (Custom LLM, system prompt, first message, backup LLM off). Try a call", "price-on": "calls will say the listed rate, as indicative", "price-off": "calls won't say any price" };
       return `<div class="flash ok">✓ Voice: ${what[q("voice")] ?? "saved"}.</div>`;
@@ -988,7 +994,7 @@ ${sellerFlash(s, req.query)}
 ${summaryCard(s, st, persona)}
 <div class="cols">
   <div class="cols-main">${attentionCard(s, persona)}${sourcesCard(s)}${mappingCard(s)}${catalogueCard(s, st)}${unansweredCard(s)}</div>
-  <aside class="cols-aside">${engineCard(s)}${phoneAgentCard(s)}${voiceCard(s, origin, agentCheck)}${keysCard(s, origin, st.keys)}${personaCard(s, persona)}${dangerCard(s)}</aside>
+  <aside class="cols-aside">${engineCard(s)}${phoneAgentCard(s)}${sarvamCard(s)}${voiceCard(s, origin, agentCheck)}${keysCard(s, origin, st.keys)}${personaCard(s, persona)}${dangerCard(s)}</aside>
 </div>
 <p class="note">Bot slug <code>${slug}</code> · website <a href="/s/${slug}/" target="_blank" rel="noopener">/s/${slug}/</a></p>
 ${VIEWER_DIALOG}
@@ -1487,6 +1493,94 @@ ${DROPZONE_SCRIPT}
   </form>
 </section>`;
   }
+
+  /** The latest Check of each seller's Sarvam agent (in memory: it is a test, not a setting). */
+  const sarvamChecks = new Map<string, { ok: boolean; text: string; at: number }>();
+
+  /** The Sarvam agent card: Talk now and Call me back reach the seller's Sarvam agent from our pages (src/sarvam.ts). */
+  function sarvamCard(s: SellerContext): string {
+    const sv = d.sarvam;
+    if (!sv) return "";
+    const slug = esc(s.config.slug);
+    const c = sv.configOf(s.config.slug);
+    const o = sv.offer(s);
+    const missing = [!sv.apiKey && "SARVAM_API_KEY", c && !sv.org(c) && "SARVAM_ORG_ID", c && !sv.workspace(c) && "SARVAM_WORKSPACE_ID"].filter(Boolean) as string[];
+    const check = sarvamChecks.get(s.config.slug);
+    const state = sv.keyRejectedAt !== null && c ? badge("Key rejected", "err") : o.web || o.callback ? badge("On", "ok") : c ? badge(missing.length ? "Needs the key" : "Off", "warn") : badge("Off");
+    const val = (v: string | number | undefined) => esc(v === undefined ? "" : String(v));
+    const agentNumber = c ? sv.agentNumber(s, c) : null;
+    return `<section class="card card-aside" id="sarvam">
+  <div class="card-head"><div><h2>Sarvam agent</h2></div>${state}</div>
+  <p class="card-desc">Buyers reach the seller's Sarvam agent from the website and <a href="/call">/call</a>: <b>Talk now</b> (in the browser) or <b>Call me back</b> (the agent rings their phone). The landline number keeps working and stays as <b>Dial</b>. Every call (landline too) shows in <a href="/admin/chats?seller=${slug}&amp;tag=sarvam">Chats</a>, with a lead when a mobile is known.</p>
+  ${missing.length ? `<p class="small warn-text">Add ${missing.map((m) => `<code>${m}</code>`).join(", ")} on the server to turn this on.</p>` : ""}
+  ${sv.keyRejectedAt !== null && c ? `<p class="small warn-text key-rejected" role="alert">Sarvam rejected the server's API key. Create a new key in Sarvam (Settings → API keys) and replace <code>SARVAM_API_KEY</code> on Render.</p>` : ""}
+  <form class="voice-form" method="post" action="/admin/sellers/${slug}/sarvam">
+    <label for="sarvam-app" class="lbl">Agent ID</label>
+    <input id="sarvam-app" type="text" name="appId" maxlength="128" value="${val(c?.appId)}" placeholder="From the agent's ··· menu: Copy agent ID">
+    <label for="sarvam-version" class="lbl">Version</label>
+    <input id="sarvam-version" type="text" name="version" maxlength="6" inputmode="numeric" value="${val(c?.version)}" placeholder="Blank = latest committed">
+    <div class="sw-list">
+      <div class="sw-row"><span><b>Talk now</b><span class="muted small">A call in the browser, no phone needed</span></span><input class="sw" type="checkbox" role="switch" name="web"${!c || c.web ? " checked" : ""} aria-label="Talk now"></div>
+      <div class="sw-row"><span><b>Call me back</b><span class="muted small">The agent rings the buyer's mobile (needs the connection ID and a version)</span></span><input class="sw" type="checkbox" role="switch" name="callback"${c?.callback ? " checked" : ""} aria-label="Call me back"></div>
+    </div>
+    <details class="notes"${c?.connectionId || c?.orgId ? " open" : ""}><summary>${icon("right", 14)}<span>Call me back and advanced</span></summary>
+      <label for="sarvam-conn" class="lbl">Connection ID</label>
+      <input id="sarvam-conn" type="text" name="connectionId" maxlength="128" value="${val(c?.connectionId)}" placeholder="Sarvam: the telephony connection the number is on">
+      <label for="sarvam-phone" class="lbl">Agent number it calls from</label>
+      <input id="sarvam-phone" type="tel" name="agentPhone" maxlength="24" value="${val(c?.agentPhone)}" placeholder="${esc(agentNumber ?? "+91 79658 64701")}">
+      <span class="small muted">Blank = the Phone agent number above.</span>
+      <label for="sarvam-org" class="lbl">Org ID and workspace ID</label>
+      <div class="input-row"><input id="sarvam-org" type="text" name="orgId" maxlength="128" value="${val(c?.orgId)}" placeholder="${esc(config.SARVAM_ORG_ID ?? "org")}"><input type="text" name="workspaceId" maxlength="128" value="${val(c?.workspaceId)}" placeholder="${esc(config.SARVAM_WORKSPACE_ID ?? "workspace")}" aria-label="Workspace ID"></div>
+      <span class="small muted">Only if this agent is in another org or workspace than the server's.</span>
+    </details>
+    <div class="btn-row"><button class="btn primary" type="submit">Save</button>${c ? `<button class="btn" type="submit" formaction="/admin/sellers/${slug}/sarvam/check">Check</button><button class="btn" type="submit" formaction="/admin/sellers/${slug}/sarvam/sync">Import calls now</button>` : ""}</div>
+    <span class="small muted">Clear the agent ID and save to turn this off.</span>
+  </form>
+  ${check ? `<p class="small ${check.ok ? "ok-text" : "warn-text"}" role="status">${check.ok ? "✓ " : ""}${esc(check.text)} <span class="muted">· ${esc(fmtIST(new Date(check.at).toISOString()))}</span></p>` : ""}
+</section>`;
+  }
+
+  app.post("/admin/sellers/:seller/sarvam", requireAdmin, sameOriginPost, express.urlencoded({ extended: false, limit: "4kb" }), (req, res) => {
+    const s = sellers.get(String(req.params.seller));
+    if (!s) return notFound(res);
+    const r = cleanSarvamForm((req.body ?? {}) as Record<string, unknown>);
+    if (r.errors.length) return void res.status(400).send(shell("Sarvam agent", `<div class="panel empty">${r.errors.map((e) => `<p>${esc(e)}</p>`).join("")}<a href="/admin/sellers/${esc(s.config.slug)}#sarvam">Back</a></div>`));
+    db.setSetting(sarvamSetting(s.config.slug), r.config ? JSON.stringify(r.config) : "");
+    sarvamChecks.delete(s.config.slug);
+    res.redirect(303, `/admin/sellers/${encodeURIComponent(s.config.slug)}?sarvam=${r.config ? "saved" : "off"}#sarvam`);
+  });
+
+  app.post("/admin/sellers/:seller/sarvam/check", requireAdmin, sameOriginPost, express.urlencoded({ extended: false, limit: "4kb" }), async (req, res) => {
+    const s = sellers.get(String(req.params.seller));
+    if (!s || !d.sarvam) return notFound(res);
+    const sv = d.sarvam;
+    const c = sv.configOf(s.config.slug);
+    let result: { ok: boolean; text: string };
+    if (!c) result = { ok: false, text: "Save an agent ID first." };
+    else if (!sv.ready(c)) result = { ok: false, text: "The server needs SARVAM_API_KEY, SARVAM_ORG_ID and SARVAM_WORKSPACE_ID." };
+    else {
+      try {
+        // Asks for a signed call URL (it is never used: it expires unused) to prove the key, ids and version.
+        const r = await sv.signedUrl(c);
+        result = r.ok ? { ok: true, text: `Sarvam answered: the agent is reachable${c.version ? ` (version ${c.version})` : " (latest committed version)"}.` } : { ok: false, text: r.error };
+      } catch (err) {
+        result = { ok: false, text: `Sarvam could not be reached: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200) };
+      }
+    }
+    sarvamChecks.set(s.config.slug, { ...result, at: Date.now() });
+    res.redirect(303, `/admin/sellers/${encodeURIComponent(s.config.slug)}#sarvam`);
+  });
+
+  app.post("/admin/sellers/:seller/sarvam/sync", requireAdmin, sameOriginPost, express.urlencoded({ extended: false, limit: "4kb" }), async (req, res) => {
+    const s = sellers.get(String(req.params.seller));
+    if (!s || !d.sarvam) return notFound(res);
+    const r = await d.sarvam.sync(s);
+    if (r.error) {
+      sarvamChecks.set(s.config.slug, { ok: false, text: `Import: ${r.error}`, at: Date.now() });
+      return res.redirect(303, `/admin/sellers/${encodeURIComponent(s.config.slug)}#sarvam`);
+    }
+    res.redirect(303, `/admin/sellers/${encodeURIComponent(s.config.slug)}?sarvam=synced&n=${r.imported}#sarvam`);
+  });
 
   /** Questions the bot couldn't answer in this seller's enquiries: candidates for the FAQ. */
   function unansweredCard(s: SellerContext): string {

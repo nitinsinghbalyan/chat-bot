@@ -47,6 +47,7 @@ chat-bot/
 │       └── sitemap.xml        Pages to crawl into the catalogue
 │
 ├── public/                    Static files served as-is
+│   ├── sarvam-call.js   ~280  The Call sheet on seller pages and /call: Talk now (Sarvam Web SDK, bundled to vendor/sarvam-sdk.js at build), Call me back, Dial
 │   ├── widget.js        ~950  Chat widget (bottom-right): SSE stream, chips, cards, OTP, summary card, one feedback vote; voice calls inside the chat (mic button, call bar, the call's turns in the thread)
 │   ├── site.css         ~220  Styles for the generated seller websites and directory
 │   ├── admin.css        ~400  Styles for /admin (teal design tokens, cards, sellers table, seller page, dark mode)
@@ -73,6 +74,7 @@ chat-bot/
 │   ├── jevTurn.ts       ~150  The engine's one Jev request per message: product, intent, language, chosen option, FAQ
 │   ├── templates.ts     ~70   The engine's replies in English and Hinglish
 │   ├── voice.ts         ~290  Voice calls: ElevenLabs Custom LLM endpoint (SSE), signed call URLs, the panel's side channel
+│   ├── sarvam.ts        ~600  Sarvam agents from our pages: signed URLs for the Web SDK, call me back (outbound), webhooks + analytics sync into chats and leads (docs/SARVAM_WEB_CALLS.md)
 │   ├── botKeys.ts        ~20  Bot API keys: generate, hash, shape check
 │   ├── claude.ts        ~370  The chat turn loop: builds per-turn blocks, streams Claude, runs tools, ends on show_options
 │   ├── tools.ts         ~370  Tool definitions and handlers: save_lead (with the completion guard `notComplete`), show_options, share_media, and on calls save_mobile, find_products, share_quotation; lead status text; summary card
