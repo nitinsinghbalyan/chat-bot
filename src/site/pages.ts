@@ -292,7 +292,12 @@ function dock(seller: SellerContext): string {
   return `<nav class="dock" aria-label="Quick actions">${call}${chatButton(seller, "Chat", "I'd like to send an enquiry.", "dock-chat", true)}<a href="${esc(`${base(seller)}/contact`)}">${PIN_ICON}<span>Contact</span></a></nav>`;
 }
 
-function sellerPage(seller: SellerContext, o: { title: string; active?: NavKey; main: string; canonical?: string | null; description?: string; before?: string; bare?: boolean }): string {
+/** The Sarvam call sheet (public/sarvam-call.js): a tap on a Call button offers Talk now, Call me back or Dial. */
+function sarvamScript(seller: SellerContext | null, product = ""): string {
+  return `<script src="/sarvam-call.js" defer${seller ? ` data-seller="${esc(seller.config.slug)}"` : ""}${product ? ` data-product="${esc(product.slice(0, 160))}"` : ""}></script>`;
+}
+
+function sellerPage(seller: SellerContext, o: { title: string; active?: NavKey; main: string; canonical?: string | null; description?: string; before?: string; bare?: boolean; product?: string }): string {
   const body = `${header(seller, o.active)}
 ${o.before ?? ""}
 <main${o.bare ? "" : ' class="wrap"'}>
@@ -301,7 +306,7 @@ ${o.main}
 ${footer(seller)}
 ${dock(seller)}
 ${adminSwitch(seller)}
-${PAGE_SCRIPT}`;
+${PAGE_SCRIPT}${seller.callNumber && seller.callOffer ? `\n${sarvamScript(seller, o.product)}` : ""}`;
   return layout({
     title: o.title,
     body,
@@ -393,7 +398,7 @@ export function callPage(sellers: SellerContext[]): string {
     <div class="callcard-name"><h2>${esc(s.config.name)}</h2><p>${esc([bc.nature?.[0], city].filter(Boolean).join(" · "))}</p></div>
   </div>
   ${topics.length ? `<p class="callcard-topics">${topics.map((t) => `<span>${esc(t)}</span>`).join("")}</p>` : ""}
-  <a class="callcard-call" href="${esc(telOf(s.callNumber!))}" data-call aria-label="Call ${esc(s.config.name)}'s sales assistant on ${esc(s.callNumber!)}">${PHONE_ICON}<span>Call</span><small>${esc(s.callNumber!)}</small></a>
+  <a class="callcard-call" href="${esc(telOf(s.callNumber!))}" data-call${s.callOffer ? ` data-seller="${esc(s.config.slug)}"` : ""} aria-label="Call ${esc(s.config.name)}'s sales assistant on ${esc(s.callNumber!)}">${PHONE_ICON}<span>Call</span><small>${esc(s.callNumber!)}</small></a>
   <a class="callcard-site" href="/s/${esc(s.config.slug)}/">Visit website →</a>
 </li>`;
   });
@@ -401,7 +406,7 @@ export function callPage(sellers: SellerContext[]): string {
   <header class="callpage-head">
     <p class="eyebrow">AI sales assistants</p>
     <h1>Call a seller</h1>
-    <p>Tap <b>Call</b>: the seller's AI sales assistant answers, tells you about their products and takes your requirement. Their team then calls you back.</p>
+    <p>Tap <b>Call</b>: the seller's AI sales assistant answers${withCall.some((s) => s.callOffer) ? " (talk in the browser, ask it to call you, or dial)" : ""}, tells you about their products and takes your requirement. Their team then calls you back.</p>
     ${withCall.length > 6 ? `<input id="callfilter" class="filter" type="search" placeholder="Search sellers or products" aria-label="Search sellers or products">` : ""}
   </header>
   ${withCall.length ? `<ul class="calllist" id="calllist">${cards.join("")}</ul>` : `<p class="muted">No seller has a phone agent yet. Set one on the seller page in the admin (Phone agent card).</p>`}
@@ -416,7 +421,7 @@ document.getElementById("callfilter").addEventListener("input", function (e) {
 });
 </script>`
     : ""
-}`;
+}${withCall.some((s) => s.callOffer) ? sarvamScript(null) : ""}`;
   return layout({ title: "Call a seller · AI sales assistants", body, noindex: true, description: "Call a seller's AI sales assistant." });
 }
 
@@ -766,6 +771,7 @@ export function productPage(seller: SellerContext, product: CatalogueEntry): str
     active: "products",
     main,
     canonical: product.url,
+    product: product.title,
     description: product.description,
   });
 }

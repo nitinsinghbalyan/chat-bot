@@ -335,3 +335,64 @@ a.card-title:hover { color: var(--brand); }
 .admin-switch a[aria-current="page"] { background: #1c1917; color: #fff; }
 @media (max-width: 760px) { .admin-switch { left: 12px; bottom: 88px; } }
 @media print { .admin-switch { display: none; } }
+
+/* ---- Sarvam agent: the Call sheet and the browser call (public/sarvam-call.js) ---- */
+html.sv-lock { overflow: hidden; }
+.sv-overlay { position: fixed; inset: 0; z-index: 2147483000; background: rgb(28 25 23 / 0.45); display: flex; align-items: flex-end; justify-content: center; animation: sv-fade 0.15s ease-out; }
+@keyframes sv-fade { from { background: rgb(28 25 23 / 0); } }
+.sv-box { animation: sv-up 0.18s ease-out; }
+@keyframes sv-up { from { transform: translateY(16px); } }
+@media (prefers-reduced-motion: reduce) { .sv-overlay, .sv-box { animation: none; } }
+.sv-box { position: relative; width: 100%; max-width: 440px; background: #fff; border-radius: 20px 20px 0 0; padding: 22px 20px calc(20px + env(safe-area-inset-bottom)); box-shadow: 0 -8px 40px rgb(0 0 0 / 0.18); max-height: 92vh; overflow: auto; }
+@media (min-width: 761px) { .sv-overlay { align-items: center; } .sv-box { border-radius: 20px; } }
+.sv-box h2 { margin: 2px 0 4px; font-size: 1.3rem; line-height: 1.2; }
+.sv-eyebrow { margin: 0; color: var(--brand); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; }
+.sv-sub { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
+.sv-x { position: absolute; top: 10px; right: 12px; width: 36px; height: 36px; border: 0; border-radius: 50%; background: var(--surface); color: var(--text-2); font-size: 22px; line-height: 1; cursor: pointer; }
+.sv-options { display: grid; gap: 10px; }
+.sv-opt { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px; border: 1px solid var(--line-2); border-radius: 14px; background: #fff; color: var(--text); font: inherit; text-align: left; cursor: pointer; min-height: 64px; }
+.sv-opt:hover, .sv-opt:focus-visible { border-color: var(--brand); color: var(--text); outline: none; box-shadow: 0 0 0 3px var(--brand-soft); }
+.sv-opt b { display: block; font-size: 16px; }
+.sv-opt small { display: block; color: var(--muted); font-size: 13px; }
+.sv-ico { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--brand-tint); color: var(--brand); }
+.sv-primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+.sv-primary small { color: rgb(255 255 255 / 0.85); }
+.sv-primary .sv-ico { background: rgb(255 255 255 / 0.18); color: #fff; }
+.sv-primary:hover, .sv-primary:focus-visible { background: var(--brand-dark); color: #fff; }
+.sv-form { display: grid; gap: 10px; margin-top: 10px; }
+.sv-form input[type="tel"], .sv-form input[type="text"] { width: 100%; font: inherit; font-size: 16px; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: 12px; }
+.sv-form input:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
+.sv-check { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: var(--text-2); }
+.sv-check input { margin-top: 3px; width: 18px; height: 18px; accent-color: var(--brand); flex: none; }
+.sv-msg { margin: 0; color: #b45309; font-size: 14px; min-height: 0; }
+.sv-msg:empty { display: none; }
+.sv-alt { text-align: center; font-size: 14px; }
+.sv-done { padding: 10px 0 4px; }
+.sv-big { font-size: 17px; font-weight: 600; margin: 0 0 6px; }
+/* The browser call: an orb that breathes while the agent speaks, the status, the last lines, Mute and End. */
+.sv-call .sv-box { text-align: center; padding-top: 28px; }
+@media (max-width: 760px) { .sv-call .sv-box { max-width: none; height: 100%; max-height: none; border-radius: 0; display: flex; flex-direction: column; justify-content: center; } }
+.sv-orb { position: relative; width: 132px; height: 132px; margin: 26px auto 24px; isolation: isolate; }
+.sv-orb span { position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--brand) 55%, #fff), var(--brand)); }
+.sv-orb span + span { inset: -14px; background: var(--brand-soft); z-index: -1; opacity: 0.6; }
+.sv-box[data-state="speaking"] .sv-orb span:first-child { animation: sv-talk 0.9s ease-in-out infinite alternate; }
+.sv-box[data-state="listening"] .sv-orb span + span { animation: sv-listen 1.6s ease-in-out infinite; }
+.sv-box:not([data-state]) .sv-orb span:first-child, .sv-box[data-state="connecting"] .sv-orb span:first-child { animation: sv-wait 1.2s ease-in-out infinite; }
+.sv-over .sv-orb span, .sv-muted .sv-orb span { animation: none !important; filter: grayscale(0.7); opacity: 0.55; }
+@keyframes sv-talk { to { transform: scale(1.08); } }
+@keyframes sv-listen { 50% { transform: scale(1.12); opacity: 0.25; } }
+@keyframes sv-wait { 50% { opacity: 0.6; } }
+@media (prefers-reduced-motion: reduce) { .sv-orb span { animation: none !important; } }
+.sv-status { margin: 4px 0 8px; font-weight: 600; font-size: 16px; }
+.sv-caps { min-height: 72px; margin: 0 0 16px; }
+.sv-cap { margin: 6px 0; font-size: 15px; color: var(--text-2); overflow-wrap: anywhere; }
+.sv-cap-you { color: var(--muted); font-size: 14px; }
+.sv-cap:empty { display: none; }
+.sv-controls { display: flex; gap: 10px; justify-content: center; }
+.sv-btn { min-width: 120px; min-height: 48px; padding: 0 18px; border-radius: 999px; border: 1px solid var(--line-2); background: #fff; color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+.sv-btn[aria-pressed="true"] { background: var(--surface); }
+.sv-btn:disabled { opacity: 0.5; cursor: default; }
+.sv-end { background: #dc2626; border-color: #dc2626; color: #fff; }
+.sv-over .sv-end { background: #fff; border-color: var(--line-2); color: var(--text); }
+.sv-after { margin-top: 14px; display: grid; gap: 8px; justify-items: center; }
+.sv-after .btn { display: inline-flex; gap: 8px; align-items: center; }

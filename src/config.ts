@@ -76,6 +76,20 @@ const schema = z.object({
    */
   ELEVENLABS_API_KEY: optional(z.string()),
   ELEVENLABS_BASE_URL: z.string().url().default("https://api.elevenlabs.io"),
+  /**
+   * Sarvam Voice Agents (docs/SARVAM_WEB_CALLS.md): the workspace API key (Sarvam → Settings → API keys), and the
+   * org and workspace the sellers' agents live in. Browser calls, call me back and the call import need all three.
+   */
+  SARVAM_API_KEY: optional(z.string()),
+  SARVAM_ORG_ID: optional(z.string()),
+  SARVAM_WORKSPACE_ID: optional(z.string()),
+  /** The signing secret of the stored webhook config the landline (inbound) deployments post to /api/sarvam/webhook. */
+  SARVAM_WEBHOOK_SECRET: optional(z.string()),
+  SARVAM_BASE_URL: z.string().url().default("https://apps.sarvam.ai/api"),
+  /** How often each Sarvam seller's calls are read from Sarvam's analytics (minutes; 0 = never). */
+  SARVAM_SYNC_MINUTES: z.coerce.number().min(0).default(10),
+  /** Call backs one seller may place in a day (a guard against someone ringing numbers through us). */
+  SARVAM_CALLBACKS_PER_DAY: z.coerce.number().int().min(0).default(100),
 });
 
 /** Keys pasted with a stray space or newline are rejected by Langfuse, so trim them. */
@@ -86,6 +100,10 @@ export const config = schema.parse({
   LANGFUSE_PUBLIC_KEY: trimmed(process.env.LANGFUSE_PUBLIC_KEY),
   JEV_API_KEY: trimmed(process.env.JEV_API_KEY) ?? trimmed(process.env.TYPESAFE_API_KEY),
   ELEVENLABS_API_KEY: trimmed(process.env.ELEVENLABS_API_KEY),
+  SARVAM_API_KEY: trimmed(process.env.SARVAM_API_KEY),
+  SARVAM_ORG_ID: trimmed(process.env.SARVAM_ORG_ID),
+  SARVAM_WORKSPACE_ID: trimmed(process.env.SARVAM_WORKSPACE_ID),
+  SARVAM_WEBHOOK_SECRET: trimmed(process.env.SARVAM_WEBHOOK_SECRET),
   LANGFUSE_SECRET_KEY: trimmed(process.env.LANGFUSE_SECRET_KEY),
   // Langfuse's own docs also use LANGFUSE_HOST and LANGFUSE_BASEURL for this.
   LANGFUSE_BASE_URL: trimmed(process.env.LANGFUSE_BASE_URL) ?? trimmed(process.env.LANGFUSE_HOST) ?? trimmed(process.env.LANGFUSE_BASEURL),

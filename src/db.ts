@@ -77,9 +77,9 @@ export interface SellerPersona {
   user: string;
 }
 
-/** Where a chat came from: the platform's seller site, the widget on the seller's own site, the bot API (Live key) or a test (Test key). */
-export type ChatSource = "website" | "embedded" | "api" | "voice" | "test";
-export const CHAT_SOURCES: ChatSource[] = ["website", "embedded", "api", "voice", "test"];
+/** Where a chat came from: the platform's seller site, the widget on the seller's own site, the bot API (Live key), a test (Test key), or a Sarvam agent's call (src/sarvam.ts). */
+export type ChatSource = "website" | "embedded" | "api" | "voice" | "test" | "sarvam";
+export const CHAT_SOURCES: ChatSource[] = ["website", "embedded", "api", "voice", "test", "sarvam"];
 
 /** Test-run details a simulator sends in the Bot API's `meta`. */
 export interface ChatRunMeta {
@@ -576,7 +576,7 @@ export class ChatDb {
   /** How many chats per source (for the filter chips), optionally for one seller. */
   chatCounts(seller?: string): Record<ChatSource, number> {
     const rows = this.db.prepare(`SELECT source, COUNT(*) AS n FROM chats ${seller ? "WHERE seller = ?" : ""} GROUP BY source`).all(...(seller ? [seller] : [])) as Array<{ source: ChatSource; n: number }>;
-    const out = { website: 0, embedded: 0, api: 0, voice: 0, test: 0 } as Record<ChatSource, number>;
+    const out = { website: 0, embedded: 0, api: 0, voice: 0, test: 0, sarvam: 0 } as Record<ChatSource, number>;
     for (const r of rows) out[r.source] = r.n;
     out.voice = (this.db.prepare(`SELECT COUNT(*) AS n FROM chats WHERE (called = 1 OR source = 'voice') ${seller ? "AND seller = ?" : ""}`).get(...(seller ? [seller] : [])) as { n: number }).n;
     return out;

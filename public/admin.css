@@ -137,7 +137,7 @@ main.wrap { padding: 28px 40px 56px; display: flex; flex-direction: column; gap:
 form.inline { display: inline; }
 
 /* ---- Inputs ---- */
-input[type="text"], input[type="url"], input[type="search"], select, textarea { font: inherit; font-size: 14px; color: var(--text); background: var(--surface-card); border: 1px solid var(--neutral-300); border-radius: var(--radius-input); padding: 0 12px; height: 38px; width: 100%; }
+input[type="text"], input[type="tel"], input[type="url"], input[type="search"], select, textarea { font: inherit; font-size: 14px; color: var(--text); background: var(--surface-card); border: 1px solid var(--neutral-300); border-radius: var(--radius-input); padding: 0 12px; height: 38px; width: 100%; }
 textarea { height: auto; padding: 10px 12px; font: 13px/1.6 var(--font-mono); resize: vertical; }
 input:focus, select:focus, textarea:focus { outline: 2px solid #c7d2fe; outline-offset: 0; border-color: var(--accent); }
 input[type="color"] { width: 56px; height: 38px; border: 1px solid var(--neutral-300); border-radius: var(--radius-input); background: var(--surface-card); padding: 3px; }
@@ -938,3 +938,12 @@ a.lm-tile:hover { color: var(--text); border-color: #a5b4fc; }
 }
 .or-line { margin: 18px 2px 10px; font-size: 13px; }
 .linkish { border: 0; padding: 0; background: none; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; }
+
+/* Sarvam agent card (seller page) */
+.ok-text { color: var(--ok); }
+.voice-form .sw-list { margin: 6px 0; }
+.voice-form details.notes { margin: 4px 0; }
+.voice-form details.notes .lbl { display: block; margin-top: 8px; }
+.voice-form .btn-row button { align-self: auto; }
+.voice-form details.notes > span, .voice-form details.notes > input, .voice-form details.notes > .input-row { display: block; margin-top: 4px; }
+.voice-form details.notes > .input-row { display: flex; }

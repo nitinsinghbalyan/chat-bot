@@ -28,6 +28,7 @@ import { planFor } from "./cardQuestions.js";
 import { normalizeMobile, type EnquirySummary, type QuoteDraft } from "./tools.js";
 import { aboutPage, callPage, categoryPage, contactPage, directoryPage, notFoundPage, productPage, productsPage, searchPage, sellerHomePage } from "./site/pages.js";
 import { callNumberFor, callNumberSetting } from "./callNumbers.js";
+import { mountSarvam, Sarvam } from "./sarvam.js";
 
 export interface AppDeps {
   client: Anthropic;
@@ -59,6 +60,8 @@ export interface AppDeps {
   voiceUiWaitMs?: number;
   /** How long after a call ends its ElevenLabs timings are read (default 20 s). */
   voiceMetricsAfterMs?: number;
+  /** Sarvam Voice Agents (tests pass one with a fake fetch); default: built from SARVAM_* settings. */
+  sarvam?: Sarvam;
 }
 
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -120,6 +123,10 @@ export function createApp(deps: AppDeps) {
   // The voice channel's Custom LLM gets the whole call each turn, so it parses its own, larger body first.
   const voiceAgents = new VoiceAgents({ fetch: deps.voiceFetch, apiKey: deps.elevenLabsApiKey });
   mountVoice(app, { sellers, db, sessions, chatTurn, apiCaller: (req, res) => apiCaller(req, res), originAllowed: (req, seller) => originAllowed(req, seller), fetch: deps.voiceFetch, apiKey: deps.elevenLabsApiKey, fillerAfterMs: deps.voiceFillerAfterMs, uiWaitMs: deps.voiceUiWaitMs, metricsAfterMs: deps.voiceMetricsAfterMs, agents: voiceAgents, warm: async (seller) => (engineFor(seller) === "haiku" ? warmCache(deps.client, seller.systemPrompt) : null) });
+  // Sarvam's webhooks parse their own bodies (the landline one is signed over the raw bytes).
+  const sarvam = deps.sarvam ?? new Sarvam({ sellers, db, originAllowed: (req, seller) => originAllowed(req, seller) });
+  mountSarvam(app, sarvam);
+  if (!deps.sarvam) sarvam.start();
   app.use("/api", express.json({ limit: "16kb" }));
 
   const sameHost = (req: Request, url: string | undefined): boolean => {
@@ -182,6 +189,8 @@ export function createApp(deps: AppDeps) {
       jev: { mode: jev.mode(), key: jev.hasKey, model: jev.model },
       // Whether calls can start: the ElevenLabs key is set (never its value), and which sellers have an agent id.
       voice: { key: !!(deps.elevenLabsApiKey ?? config.ELEVENLABS_API_KEY), agents: sellers.list().filter((s) => !!db.getSetting(voiceAgentSetting(s.config.slug))).map((s) => s.config.slug), notUsingBot: [...voiceAgents.notUsingBot], ...(voiceAgents.keyRejectedAt !== null ? { keyRejected: true, keyProblem: voiceAgents.keyProblem?.kind ?? "invalid" } : {}) },
+      // Sarvam agents: whether the key is set (never its value), which sellers have an agent, and a refused key.
+      sarvam: { key: !!sarvam.apiKey, sellers: sellers.list().filter((s) => !!sarvam.configOf(s.config.slug)).map((s) => s.config.slug), ...(sarvam.keyRejectedAt !== null ? { keyRejected: true } : {}), ...(sarvam.lastSyncError ? { syncError: sarvam.lastSyncError.split(":")[0] } : {}) },
       tracing: (({ state, host, version, exports, spansExported, exportErrors, lastExportAt, lastExportOk }) => ({
         state,
         host,
@@ -712,6 +721,8 @@ export function createApp(deps: AppDeps) {
   /** The phone agent's number for the Call buttons, read fresh so a change on the seller page shows at once. */
   const withCall = (seller: SellerContext) => {
     seller.callNumber = callNumberFor(seller, db.getSetting(callNumberSetting(seller.config.slug)));
+    const o = sarvam.offer(seller);
+    seller.callOffer = o.web || o.callback ? { web: o.web, callback: o.callback } : null;
     return seller;
   };
 
@@ -762,7 +773,7 @@ export function createApp(deps: AppDeps) {
   );
 
   // ---- Admin (team only) ----
-  mountAdmin(app, { sellers, db, adminPassword, recrawl: deps.recrawl, sameHost, tracing: tracing.status, testTracing: () => tracing.testConnection(), faq: deps.faq, dataDir: deps.dataDir, restart: deps.restart, jev, voiceAgents });
+  mountAdmin(app, { sellers, db, adminPassword, recrawl: deps.recrawl, sameHost, tracing: tracing.status, testTracing: () => tracing.testConnection(), faq: deps.faq, dataDir: deps.dataDir, restart: deps.restart, jev, voiceAgents, sarvam });
 
   app.use(
     express.static(paths.public, {
