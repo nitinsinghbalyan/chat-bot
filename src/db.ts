@@ -27,6 +27,31 @@ export interface StoredSession {
 
 export type BotKeyKind = "live" | "test";
 
+/** One product block of a WhatsApp brochure PDF (src/whatsapp.ts). */
+export interface BrochureProduct {
+  title: string;
+  url: string;
+  image: string | null;
+  specs: Array<[string, string]>;
+  description: string;
+  /** The listed rate ("₹ 4,50,000/Piece"), only when the seller allows listed prices on calls; else "". */
+  rate: string;
+}
+
+/** A WhatsApp send during a Sarvam call: the brochure it carried and what AiSensy answered. */
+export interface WaSend {
+  id: number;
+  token: string;
+  seller: string;
+  interactionId: string;
+  /** 10-digit Indian mobile. */
+  mobile: string;
+  createdAt: string;
+  status: "sent" | "failed" | "dry_run" | "test";
+  error: string;
+  data: { sellerName: string; buyerName: string; siteUrl: string; showRates: boolean; products: BrochureProduct[]; messageId?: string };
+}
+
 type NoteField = "application" | "relatedProduct" | "callback" | "language" | "buyerAsked" | "flag" | "notes" | "callSummary" | "channel";
 
 /** The note columns of a lead, as stored: lists as comma text (buyer_asked) or JSON (notes). */
@@ -312,6 +337,20 @@ CREATE TABLE IF NOT EXISTS quotations (
   data        TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS quotations_chat ON quotations(chat_id);
+CREATE TABLE IF NOT EXISTS wa_sends (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  token          TEXT NOT NULL UNIQUE,
+  seller         TEXT NOT NULL,
+  interaction_id TEXT NOT NULL DEFAULT '',
+  mobile         TEXT NOT NULL,
+  created_at     TEXT NOT NULL,
+  status         TEXT NOT NULL,
+  error          TEXT NOT NULL DEFAULT '',
+  data           TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS wa_sends_interaction ON wa_sends(interaction_id);
+CREATE INDEX IF NOT EXISTS wa_sends_seller ON wa_sends(seller, created_at);
+CREATE INDEX IF NOT EXISTS wa_sends_mobile ON wa_sends(mobile, created_at);
 CREATE TABLE IF NOT EXISTS bot_keys (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   seller        TEXT NOT NULL,
@@ -896,6 +935,53 @@ export class ChatDb {
   /** Removes settings whose key starts with `prefix` and that were last set before `before` (an ISO time). */
   pruneSettings(prefix: string, before: string) {
     this.db.prepare("DELETE FROM settings WHERE substr(key, 1, ?) = ? AND updated_at < ?").run(prefix.length, prefix, before);
+  }
+
+  // ---- WhatsApp sends during Sarvam calls (src/whatsapp.ts): each brochure PDF and whether it went out ----
+
+  addWaSend(s: Omit<WaSend, "id">): number {
+    return Number(
+      this.db
+        .prepare("INSERT INTO wa_sends (token, seller, interaction_id, mobile, created_at, status, error, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(s.token, s.seller, s.interactionId, s.mobile, s.createdAt, s.status, s.error, JSON.stringify(s.data)).lastInsertRowid,
+    );
+  }
+
+  setWaSendStatus(id: number, status: WaSend["status"], error = "") {
+    this.db.prepare("UPDATE wa_sends SET status = ?, error = ? WHERE id = ?").run(status, error.slice(0, 300), id);
+  }
+
+  waSend(seller: string, token: string): WaSend | null {
+    const r = this.db.prepare("SELECT * FROM wa_sends WHERE seller = ? AND token = ?").get(seller, token) as Record<string, any> | undefined;
+    return r ? ChatDb.waRow(r) : null;
+  }
+
+  waSendsFor(interactionId: string): WaSend[] {
+    if (!interactionId) return [];
+    return (this.db.prepare("SELECT * FROM wa_sends WHERE interaction_id = ? ORDER BY id").all(interactionId) as Array<Record<string, any>>).map(ChatDb.waRow);
+  }
+
+  recentWaSends(seller: string, limit = 10): WaSend[] {
+    return (this.db.prepare("SELECT * FROM wa_sends WHERE seller = ? ORDER BY id DESC LIMIT ?").all(seller, limit) as Array<Record<string, any>>).map(ChatDb.waRow);
+  }
+
+  /** Sends (any status but failed) to a mobile since a time, or within one call. */
+  waSendCount(f: { mobile?: string; interactionId?: string; since: string }): number {
+    const parts = ["created_at >= ?", "status != 'failed'"];
+    const args: unknown[] = [f.since];
+    if (f.mobile) parts.push("mobile = ?"), args.push(f.mobile);
+    if (f.interactionId) parts.push("interaction_id = ?"), args.push(f.interactionId);
+    return (this.db.prepare(`SELECT COUNT(*) AS n FROM wa_sends WHERE ${parts.join(" AND ")}`).get(...args) as { n: number }).n;
+  }
+
+  private static waRow(r: Record<string, any>): WaSend {
+    let data: WaSend["data"];
+    try {
+      data = JSON.parse(r.data);
+    } catch {
+      data = { sellerName: "", buyerName: "", siteUrl: "", showRates: false, products: [] };
+    }
+    return { id: r.id, token: r.token, seller: r.seller, interactionId: r.interaction_id, mobile: r.mobile, createdAt: r.created_at, status: r.status, error: r.error, data };
   }
 
   /** A quotation made on a call (src/quotation.ts), kept so its PDF link keeps working. */

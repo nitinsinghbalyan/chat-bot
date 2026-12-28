@@ -29,6 +29,7 @@ import { normalizeMobile, type EnquirySummary, type QuoteDraft } from "./tools.j
 import { aboutPage, callPage, categoryPage, contactPage, directoryPage, notFoundPage, productPage, productsPage, searchPage, sellerHomePage } from "./site/pages.js";
 import { callNumberFor, callNumberSetting } from "./callNumbers.js";
 import { mountSarvam, Sarvam } from "./sarvam.js";
+import { mountWhatsApp, WhatsApp } from "./whatsapp.js";
 
 export interface AppDeps {
   client: Anthropic;
@@ -62,6 +63,8 @@ export interface AppDeps {
   voiceMetricsAfterMs?: number;
   /** Sarvam Voice Agents (tests pass one with a fake fetch); default: built from SARVAM_* settings. */
   sarvam?: Sarvam;
+  /** WhatsApp sends during Sarvam calls (tests pass one with a fake AiSensy); default: built from AISENSY_* settings. */
+  whatsapp?: WhatsApp;
 }
 
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -127,6 +130,8 @@ export function createApp(deps: AppDeps) {
   const sarvam = deps.sarvam ?? new Sarvam({ sellers, db, originAllowed: (req, seller) => originAllowed(req, seller) });
   mountSarvam(app, sarvam);
   if (!deps.sarvam) sarvam.start();
+  const whatsapp = deps.whatsapp ?? new WhatsApp({ sellers, db, sarvam });
+  mountWhatsApp(app, whatsapp);
   app.use("/api", express.json({ limit: "16kb" }));
 
   const sameHost = (req: Request, url: string | undefined): boolean => {
@@ -191,6 +196,8 @@ export function createApp(deps: AppDeps) {
       voice: { key: !!(deps.elevenLabsApiKey ?? config.ELEVENLABS_API_KEY), agents: sellers.list().filter((s) => !!db.getSetting(voiceAgentSetting(s.config.slug))).map((s) => s.config.slug), notUsingBot: [...voiceAgents.notUsingBot], ...(voiceAgents.keyRejectedAt !== null ? { keyRejected: true, keyProblem: voiceAgents.keyProblem?.kind ?? "invalid" } : {}) },
       // Sarvam agents: whether the key is set (never its value), which sellers have an agent, and a refused key.
       sarvam: { key: !!sarvam.apiKey, sellers: sellers.list().filter((s) => !!sarvam.configOf(s.config.slug)).map((s) => s.config.slug), ...(sarvam.keyRejectedAt !== null ? { keyRejected: true } : {}), ...(sarvam.lastSyncError ? { syncError: sarvam.lastSyncError.split(":")[0] } : {}) },
+      // WhatsApp sends during Sarvam calls: the AiSensy key and tool secret are set (never their values).
+      whatsapp: { key: !!whatsapp.aisensy.apiKey, toolSecret: !!whatsapp.toolSecret, campaign: config.AISENSY_CAMPAIGN ?? null },
       tracing: (({ state, host, version, exports, spansExported, exportErrors, lastExportAt, lastExportOk }) => ({
         state,
         host,
@@ -773,7 +780,7 @@ export function createApp(deps: AppDeps) {
   );
 
   // ---- Admin (team only) ----
-  mountAdmin(app, { sellers, db, adminPassword, recrawl: deps.recrawl, sameHost, tracing: tracing.status, testTracing: () => tracing.testConnection(), faq: deps.faq, dataDir: deps.dataDir, restart: deps.restart, jev, voiceAgents, sarvam });
+  mountAdmin(app, { sellers, db, adminPassword, recrawl: deps.recrawl, sameHost, tracing: tracing.status, testTracing: () => tracing.testConnection(), faq: deps.faq, dataDir: deps.dataDir, restart: deps.restart, jev, voiceAgents, sarvam, whatsapp });
 
   app.use(
     express.static(paths.public, {

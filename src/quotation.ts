@@ -77,7 +77,7 @@ export interface Quotation {
 export const quoteNumber = (at: Date, token: string) => `Q-${at.toISOString().slice(0, 10).replace(/-/g, "")}-${token.slice(0, 4).toUpperCase()}`;
 
 /** Text for the PDF's built-in Helvetica (WinAnsi): ₹ as "Rs.", dashes and quotes plain, anything else outside Latin-1 dropped. */
-function pdfText(s: string): string {
+export function pdfText(s: string): string {
   return s
     .replace(/₹\s*/g, "Rs. ")
     .replace(/[–—]/g, "-")
@@ -89,7 +89,7 @@ function pdfText(s: string): string {
 }
 
 /** Splits text into lines of at most `width` characters, at spaces where it can. */
-function wrap(text: string, width: number): string[] {
+export function wrap(text: string, width: number): string[] {
   const out: string[] = [];
   let line = "";
   for (const word of text.split(/\s+/).filter(Boolean)) {

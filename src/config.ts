@@ -90,6 +90,12 @@ const schema = z.object({
   SARVAM_SYNC_MINUTES: z.coerce.number().min(0).default(10),
   /** Call backs one seller may place in a day (a guard against someone ringing numbers through us). */
   SARVAM_CALLBACKS_PER_DAY: z.coerce.number().int().min(0).default(100),
+  /** The bearer secret the Sarvam agents' API tool `send_on_whatsapp` sends (also saved in Sarvam → Secrets). */
+  SARVAM_TOOL_SECRET: optional(z.string()),
+  /** AiSensy (WhatsApp): the API campaign key (AiSensy → Developer → API Campaign key) and the default Live API campaign name. */
+  AISENSY_API_KEY: optional(z.string()),
+  AISENSY_CAMPAIGN: optional(z.string()),
+  AISENSY_BASE_URL: z.string().url().default("https://backend.aisensy.com"),
 });
 
 /** Keys pasted with a stray space or newline are rejected by Langfuse, so trim them. */
@@ -104,6 +110,9 @@ export const config = schema.parse({
   SARVAM_ORG_ID: trimmed(process.env.SARVAM_ORG_ID),
   SARVAM_WORKSPACE_ID: trimmed(process.env.SARVAM_WORKSPACE_ID),
   SARVAM_WEBHOOK_SECRET: trimmed(process.env.SARVAM_WEBHOOK_SECRET),
+  SARVAM_TOOL_SECRET: trimmed(process.env.SARVAM_TOOL_SECRET),
+  AISENSY_API_KEY: trimmed(process.env.AISENSY_API_KEY),
+  AISENSY_CAMPAIGN: trimmed(process.env.AISENSY_CAMPAIGN),
   LANGFUSE_SECRET_KEY: trimmed(process.env.LANGFUSE_SECRET_KEY),
   // Langfuse's own docs also use LANGFUSE_HOST and LANGFUSE_BASEURL for this.
   LANGFUSE_BASE_URL: trimmed(process.env.LANGFUSE_BASE_URL) ?? trimmed(process.env.LANGFUSE_HOST) ?? trimmed(process.env.LANGFUSE_BASEURL),

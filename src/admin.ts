@@ -29,6 +29,8 @@ import { engineSetting, isReplyEngine, type ReplyEngine } from "./jevEngine.js";
 import { agentExpect, VOICE_MODEL_ID, VOICE_PROMPT_LINE, voiceAgentSetting, voiceGreeting, voicePriceSetting } from "./voice.js";
 import type { AgentCheck, VoiceAgents } from "./voiceAgent.js";
 import { cleanSarvamForm, sarvamSetting, type Sarvam } from "./sarvam.js";
+import { pickProducts, TEMPLATE_PARAMS, type WhatsApp } from "./whatsapp.js";
+import { normalizeMobile } from "./tools.js";
 import { langfuseSessionUrl, type ConnectionTest, type TracingStatus } from "./tracing.js";
 
 /** Maximum characters for each brand persona prompt. */
@@ -57,6 +59,8 @@ export interface AdminDeps {
   voiceAgents?: VoiceAgents;
   /** Sarvam Voice Agents (src/sarvam.ts): the seller page's Sarvam agent card, its Check and Import calls. */
   sarvam?: Sarvam;
+  /** WhatsApp sends during Sarvam calls (src/whatsapp.ts): the card's WhatsApp part, its Check and Send a test. */
+  whatsapp?: WhatsApp;
 }
 
 /** Quotes a CSV cell and defuses spreadsheet formulas (a buyer could type "=HYPERLINK(...)"). */
@@ -994,7 +998,7 @@ ${sellerFlash(s, req.query)}
 ${summaryCard(s, st, persona)}
 <div class="cols">
   <div class="cols-main">${attentionCard(s, persona)}${sourcesCard(s)}${mappingCard(s)}${catalogueCard(s, st)}${unansweredCard(s)}</div>
-  <aside class="cols-aside">${engineCard(s)}${phoneAgentCard(s)}${sarvamCard(s)}${voiceCard(s, origin, agentCheck)}${keysCard(s, origin, st.keys)}${personaCard(s, persona)}${dangerCard(s)}</aside>
+  <aside class="cols-aside">${engineCard(s)}${phoneAgentCard(s)}${sarvamCard(s, origin)}${voiceCard(s, origin, agentCheck)}${keysCard(s, origin, st.keys)}${personaCard(s, persona)}${dangerCard(s)}</aside>
 </div>
 <p class="note">Bot slug <code>${slug}</code> · website <a href="/s/${slug}/" target="_blank" rel="noopener">/s/${slug}/</a></p>
 ${VIEWER_DIALOG}
@@ -1498,7 +1502,7 @@ ${DROPZONE_SCRIPT}
   const sarvamChecks = new Map<string, { ok: boolean; text: string; at: number }>();
 
   /** The Sarvam agent card: Talk now and Call me back reach the seller's Sarvam agent from our pages (src/sarvam.ts). */
-  function sarvamCard(s: SellerContext): string {
+  function sarvamCard(s: SellerContext, origin: string): string {
     const sv = d.sarvam;
     if (!sv) return "";
     const slug = esc(s.config.slug);
@@ -1533,12 +1537,93 @@ ${DROPZONE_SCRIPT}
       <div class="input-row"><input id="sarvam-org" type="text" name="orgId" maxlength="128" value="${val(c?.orgId)}" placeholder="${esc(config.SARVAM_ORG_ID ?? "org")}"><input type="text" name="workspaceId" maxlength="128" value="${val(c?.workspaceId)}" placeholder="${esc(config.SARVAM_WORKSPACE_ID ?? "workspace")}" aria-label="Workspace ID"></div>
       <span class="small muted">Only if this agent is in another org or workspace than the server's.</span>
     </details>
+    <details class="notes"${c?.waCampaign ? " open" : ""}><summary>${icon("right", 14)}<span>WhatsApp during the call (AiSensy)</span></summary>
+      <label for="sarvam-wa" class="lbl">AiSensy API campaign</label>
+      <input id="sarvam-wa" type="text" name="waCampaign" maxlength="100" value="${val(c?.waCampaign)}" placeholder="${esc(config.AISENSY_CAMPAIGN ?? "Live API campaign name")}">
+      <span class="small muted">Blank = <code>AISENSY_CAMPAIGN</code>. The template needs a document header and ${TEMPLATE_PARAMS} values: buyer name, seller name, products, link.</span>
+    </details>
     <div class="btn-row"><button class="btn primary" type="submit">Save</button>${c ? `<button class="btn" type="submit" formaction="/admin/sellers/${slug}/sarvam/check">Check</button><button class="btn" type="submit" formaction="/admin/sellers/${slug}/sarvam/sync">Import calls now</button>` : ""}</div>
     <span class="small muted">Clear the agent ID and save to turn this off.</span>
   </form>
   ${check ? `<p class="small ${check.ok ? "ok-text" : "warn-text"}" role="status">${check.ok ? "✓ " : ""}${esc(check.text)} <span class="muted">· ${esc(fmtIST(new Date(check.at).toISOString()))}</span></p>` : ""}
+  ${c ? whatsAppBlock(s, origin) : ""}
 </section>`;
   }
+
+  /** The Sarvam agent card's WhatsApp part: status, Check, Send a test, the last sends and the agent's tool set-up. */
+  function whatsAppBlock(s: SellerContext, origin: string): string {
+    const wa = d.whatsapp;
+    if (!wa || !d.sarvam) return "";
+    const slug = esc(s.config.slug);
+    const c = d.sarvam.configOf(s.config.slug);
+    const campaign = wa.campaignFor(s.config.slug);
+    const missing = [!wa.aisensy.apiKey && "AISENSY_API_KEY", !campaign && "AISENSY_CAMPAIGN", !wa.toolSecret && "SARVAM_TOOL_SECRET"].filter(Boolean) as string[];
+    const check = sarvamChecks.get(`wa:${s.config.slug}`);
+    const sends = d.db.recentWaSends(s.config.slug, 10);
+    const label: Record<string, string> = { sent: "Sent", test: "Test", dry_run: "Not sent (off)", failed: "Failed" };
+    const body = JSON.stringify({ app_id: c?.appId ?? "", user_identifier: "@User Identifier", interaction_id: "@Interaction ID", transcript: "@Call Transcript", product: "@product", buyer_mobile: "@buyer_mobile", buyer_name: "@buyer_name" }, null, 1);
+    return `<div class="wa-block">
+  <div class="card-head"><div><h3>WhatsApp during the call</h3></div>${missing.length ? badge(missing.includes("AISENSY_API_KEY") ? "Dry run" : "Needs set-up", "warn") : badge("On", "ok")}</div>
+  <p class="card-desc">When the buyer asks for details on WhatsApp, the agent calls the tool below; we send a PDF of the product and 2–3 related ones, with links, while the call goes on.${missing.length ? ` Missing on the server: ${missing.map((m) => `<code>${m}</code>`).join(", ")}.` : ""}</p>
+  <form class="voice-form" method="post" action="/admin/sellers/${slug}/whatsapp/test">
+    <label for="wa-test" class="lbl">Send a test to</label>
+    <div class="input-row"><input id="wa-test" type="tel" name="mobile" maxlength="14" inputmode="numeric" placeholder="10-digit mobile"><button class="btn" type="submit">Send a test</button></div>
+    <div class="btn-row"><button class="btn small" type="submit" formaction="/admin/sellers/${slug}/whatsapp/check">Check WhatsApp</button></div>
+  </form>
+  ${check ? `<p class="small ${check.ok ? "ok-text" : "warn-text"}" role="status">${check.ok ? "✓ " : ""}${esc(check.text)} <span class="muted">· ${esc(fmtIST(new Date(check.at).toISOString()))}</span></p>` : ""}
+  ${
+    sends.length
+      ? `<ul class="plain-list wa-sends">${sends
+          .map((w) => `<li><b>${esc(label[w.status] ?? w.status)}</b> · xxxxxx${esc(w.mobile.slice(-4))} · ${esc(w.data.products.map((p) => p.title).join(", "))} <span class="muted small">· ${esc(fmtIST(w.createdAt))} · <a href="/s/${slug}/brochure/${esc(w.token)}.pdf" target="_blank" rel="noopener">PDF</a>${w.error ? ` · ${esc(w.error)}` : ""}</span></li>`)
+          .join("")}</ul>`
+      : `<p class="muted small">No WhatsApp sends yet.</p>`
+  }
+  <details class="notes"><summary>${icon("right", 14)}<span>Set up the tool in Sarvam</span></summary>
+  <dl class="kv voice-kv"><dt>Name</dt><dd><code>send_on_whatsapp</code> · runs <b>during conversation</b> · max wait 15 s</dd><dt>Request</dt><dd><code>POST ${esc(origin)}/api/sarvam/tools/whatsapp</code></dd><dt>Auth</dt><dd>Bearer token = the value of <code>SARVAM_TOOL_SECRET</code> (saved as a Sarvam secret)</dd><dt>Body (JSON)</dt><dd><pre class="code-block">${esc(body)}</pre><span class="small muted">Insert the @ values with the variable picker (call context + agent variables <code>product</code>, <code>buyer_mobile</code>, <code>buyer_name</code>).</span></dd><dt>Response</dt><dd>Template: <code>{{say}}</code></dd><dt>Instruction</dt><dd><code>When the buyer asks for details, a PDF or products on WhatsApp, say "Ji, abhi bhejta hoon", set product to the product being discussed, then call tool:send_on_whatsapp and say its reply. If it asks for the WhatsApp number, ask the buyer, set buyer_mobile and call it again. Keep talking with the buyer after it.</code></dd></dl>
+  </details>
+</div>`;
+  }
+
+  app.post("/admin/sellers/:seller/whatsapp/check", requireAdmin, sameOriginPost, express.urlencoded({ extended: false, limit: "2kb" }), async (req, res) => {
+    const s = sellers.get(String(req.params.seller));
+    if (!s || !d.whatsapp) return notFound(res);
+    const wa = d.whatsapp;
+    const campaign = wa.campaignFor(s.config.slug);
+    let result: { ok: boolean; text: string };
+    if (!wa.aisensy.apiKey) result = { ok: false, text: "Add AISENSY_API_KEY on the server first." };
+    else if (!campaign) result = { ok: false, text: "Name the AiSensy API campaign (here or AISENSY_CAMPAIGN)." };
+    else {
+      try {
+        const r = await wa.aisensy.details(campaign);
+        if (!r.ok) result = { ok: false, text: `AiSensy: ${r.error}` };
+        else if (r.params !== TEMPLATE_PARAMS || !r.media) result = { ok: false, text: `Campaign "${campaign}" has ${r.params} template value(s)${r.media ? "" : " and no document header"}; it needs ${TEMPLATE_PARAMS} values and a document header.` };
+        else result = { ok: true, text: `Campaign "${campaign}" is ready: ${TEMPLATE_PARAMS} values and a document header.` };
+      } catch (err) {
+        result = { ok: false, text: `AiSensy could not be reached: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200) };
+      }
+    }
+    sarvamChecks.set(`wa:${s.config.slug}`, { ...result, at: Date.now() });
+    res.redirect(303, `/admin/sellers/${encodeURIComponent(s.config.slug)}#sarvam`);
+  });
+
+  app.post("/admin/sellers/:seller/whatsapp/test", requireAdmin, sameOriginPost, express.urlencoded({ extended: false, limit: "2kb" }), async (req, res) => {
+    const s = sellers.get(String(req.params.seller));
+    if (!s || !d.whatsapp) return notFound(res);
+    const mobile = normalizeMobile(String((req.body as Record<string, unknown>)?.mobile ?? ""));
+    let result: { ok: boolean; text: string };
+    if (!mobile) result = { ok: false, text: "Type a 10-digit mobile for the test." };
+    else {
+      const r = await d.whatsapp.send(s, { mobile, buyerName: "", entries: pickProducts(s, {}), origin: originOf(req), interactionId: "", test: true });
+      result =
+        r.status === "failed"
+          ? { ok: false, text: `Not sent: ${r.error}` }
+          : r.status === "dry_run"
+            ? { ok: false, text: "Dry run: the PDF was made (see below) but nothing was sent. Add AISENSY_API_KEY and a campaign." }
+            : { ok: true, text: `Sent to xxxxxx${mobile.slice(-4)}. AiSensy queued it; delivery shows in its campaign report.` };
+    }
+    sarvamChecks.set(`wa:${s.config.slug}`, { ...result, at: Date.now() });
+    res.redirect(303, `/admin/sellers/${encodeURIComponent(s.config.slug)}#sarvam`);
+  });
 
   app.post("/admin/sellers/:seller/sarvam", requireAdmin, sameOriginPost, express.urlencoded({ extended: false, limit: "4kb" }), (req, res) => {
     const s = sellers.get(String(req.params.seller));

@@ -211,3 +211,83 @@ Logs carry the seller, channel, counts and HTTP status. They **never** carry the
 - `@sarvam/voice-agents-sdk` is pre-1.0. Check the Web SDK page before bumping the pinned version.
 - The analytics list is cached for 60 s, so a browser call reaches the admin about 75 s after it ends, or at the next sync.
 - How Sarvam marks a browser session in analytics (`channel_protocol: websocket`, no agent number) is inferred from the API fields. We also send `user_identifier: web-…` to make it certain. If Sarvam changes these fields, browser calls would be labelled "phone call", but they would still be logged.
+
+## 10. WhatsApp during the call (AiSensy)
+
+When the buyer says "details / PDF WhatsApp pe bhej do", the Sarvam agent sends it **while the call goes on**. The PDF holds the product the buyer means and up to three related ones, each with a photo, key specs, a short description and a link to our product page. The WhatsApp message carries the PDF and a link. Code: `src/whatsapp.ts`; tests: `tests/whatsapp.test.ts`.
+
+```mermaid
+sequenceDiagram
+  participant A as Sarvam agent (on the call)
+  participant S as Our server
+  participant W as AiSensy
+  participant B as Buyer's WhatsApp
+  A->>S: POST /api/sarvam/tools/whatsapp (Bearer SARVAM_TOOL_SECRET; agent id, caller number, interaction id, transcript, product)
+  Note over S: pick products from the seller's catalogue, keep the brochure
+  S->>W: POST /campaign/t1/api/v2 (template: 4 values + PDF link)
+  W-->>S: { success: "true", submitted_message_id }
+  S-->>A: { ok, say: "Maine aapke WhatsApp … par … bhej di hai." }
+  W->>S: GET /s/<slug>/brochure/<token>.pdf
+  W->>B: template message with the PDF
+```
+
+### What the server does
+- **Seller**: found by `app_id` (the agent ID saved on the seller's Sarvam agent card).
+- **Mobile**: `buyer_mobile` (an agent variable, when the buyer gave one), else **User Identifier**, i.e. the caller's number on landline and call-back calls. A browser call (Talk now) has no number, so the tool answers `{ok:false, need:"mobile", say:"Aapka WhatsApp number bata dijiye…"}`. The agent then asks, sets `buyer_mobile` and calls again.
+- **Products**: `product` (an agent variable), else the buyer's last lines in **Call Transcript**. Both are searched in the seller's catalogue; the result is the best product plus up to 3 from its category. If nothing matches, it uses the seller's first products.
+- **Price**: the listed rate shows as "(indicative)" **only if** the seller's "Listed price on calls" setting (AI sales agent card) is on. The PDF never shows a total, discount, GST or freight.
+- **The PDF** is served at `/s/<slug>/brochure/<token>.pdf`. The token is long and random, and the link is public because AiSensy must fetch it. Photos are the seller's JPEGs, fetched at build time and skipped if slow or not JPEG.
+- **Limits**: at most 3 sends per call and 5 per mobile per day. The answer comes back in a few seconds.
+- **No key**: without `AISENSY_API_KEY` (or with no campaign), it does a **dry run**. The PDF is made and listed on the card, nothing is sent, and the agent says the team will send it.
+- **The send is shown** in the seller page's Sarvam agent card (last 10 sends, with a PDF link and any AiSensy error). Once the call is imported, it is also on the call's chat in /admin/chats ("WhatsApp: Sent 3:21 pm: … (PDF)").
+- Logs carry the seller, counts and status, never the mobile or the buyer's words.
+
+### Set-up (once)
+1. **AiSensy template** (Manage → Templates; category *Utility*; language Hindi or English):
+   - Header: **Document**.
+   - Body with exactly **4 values**. For example: `Namaste {{1}}, {{2}} ki taraf se aapke liye {{3}} ki details is PDF mein hain. Product dekhein: {{4}}`
+   - The values are filled as: `{{1}}` the buyer's name (or "ji"), `{{2}}` the seller's name, `{{3}}` the product names, `{{4}}` the link to the first product on our site.
+   - One template works for all sellers. Wait for Meta's approval.
+2. **AiSensy API campaign**: Campaigns → +Launch → API Campaign. Pick the template and set it **Live**. Its name goes into `AISENSY_CAMPAIGN`, or into a seller's own card (*WhatsApp during the call → AiSensy API campaign*).
+3. **Render**:
+   - `AISENSY_API_KEY` (AiSensy → Developer → API Campaign key);
+   - `AISENSY_CAMPAIGN`;
+   - `SARVAM_TOOL_SECRET`: any long random text, which you also save as a secret in Sarvam.
+4. **Sarvam, on each agent**: Tools → API tool. The seller page's card shows these values ready to copy:
+   - Name `send_on_whatsapp`, running *during conversation*, max wait 15 s.
+   - `POST https://<our host>/api/sarvam/tools/whatsapp`, with auth **Bearer** set to the secret.
+   - Body (JSON), with the @ values inserted from the variable picker:
+
+     ```json
+     {"app_id":"<agent id>","user_identifier":"@User Identifier","interaction_id":"@Interaction ID","transcript":"@Call Transcript","product":"@product","buyer_mobile":"@buyer_mobile","buyer_name":"@buyer_name"}
+     ```
+
+   - Response template: `{{say}}`.
+   - Add agent variables `product`, `buyer_mobile` and `buyer_name` if the agent doesn't have them yet.
+   - Instruction line: *"When the buyer asks for details, a PDF or products on WhatsApp, say 'Ji, abhi bhejta hoon', set product to the product being discussed, then call tool:send_on_whatsapp and say its reply. If it asks for the WhatsApp number, ask the buyer, set buyer_mobile and call it again. Keep talking with the buyer after it."*
+5. On the seller page, click **Check WhatsApp**. It reads the campaign from AiSensy and expects 4 values and a document header. Then use **Send a test** to your own mobile.
+
+### Tool reply
+
+```json
+{ "ok": true, "status": "sent", "say": "Maine aapke WhatsApp number, jo 3210 par khatam hota hai, par Epoxy Flooring aur Epoxy Mortar ki details aur PDF bhej di hai.", "products": ["…"] }
+```
+
+`status` is one of `sent`, `failed`, `dry_run` or `need: "mobile"`. The HTTP status is always 200 (401 without the right secret), so the agent can always speak `say`.
+
+### AiSensy notes
+- A 200 from AiSensy means **queued**, not delivered. Delivery failures (number not on WhatsApp, opted out, Meta limits) show in AiSensy's campaign report.
+- Errors we show on the card include: 401 Unauthorized (wrong key), 406 "Campaign is Not Live", 400 "Template params does not match the campaign", 400 "Your template status is PENDING", and 402 "Insufficient WhatsApp Conversation Credits". The full list is at https://wiki.aisensy.com/en/articles/11501889-api-reference-docs.
+- The message is sent from your AiSensy WhatsApp number, so it costs one utility conversation per buyer.
+
+### Testing
+- `npm test` runs `tests/whatsapp.test.ts` against a fake AiSensy. It covers:
+  - the secret, asking for the number, and picking the product from the transcript;
+  - the exact AiSensy body;
+  - the PDF (photo, links, rate only when allowed);
+  - per-call limits, an AiSensy refusal, the dry run;
+  - the send shown on the imported chat, and the card's Check and Send a test.
+- Locally: run a tiny stub on a port that answers `{success:"true"}` and set `AISENSY_BASE_URL=http://127.0.0.1:<port>`. Then `curl` the tool route with the bearer secret, as Sarvam would.
+- On production:
+  1. **Send a test** to your own number.
+  2. Call the landline, ask about a product, then say "WhatsApp pe bhej do". The message with the PDF should arrive while you are still on the call.
