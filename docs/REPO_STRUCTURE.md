@@ -74,6 +74,7 @@ chat-bot/
 │   ├── jevTurn.ts       ~150  The engine's one Jev request per message: product, intent, language, chosen option, FAQ
 │   ├── templates.ts     ~70   The engine's replies in English and Hinglish
 │   ├── voice.ts         ~290  Voice calls: ElevenLabs Custom LLM endpoint (SSE), signed call URLs, the panel's side channel
+│   ├── whatsapp.ts      ~430  WhatsApp during a Sarvam call: the agent's API tool, product pick, brochure PDF (photos, links), AiSensy API campaign send
 │   ├── sarvam.ts        ~600  Sarvam agents from our pages: signed URLs for the Web SDK, call me back (outbound), webhooks + analytics sync into chats and leads (docs/SARVAM_WEB_CALLS.md)
 │   ├── botKeys.ts        ~20  Bot API keys: generate, hash, shape check
 │   ├── claude.ts        ~370  The chat turn loop: builds per-turn blocks, streams Claude, runs tools, ends on show_options

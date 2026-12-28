@@ -947,3 +947,13 @@ a.lm-tile:hover { color: var(--text); border-color: #a5b4fc; }
 .voice-form .btn-row button { align-self: auto; }
 .voice-form details.notes > span, .voice-form details.notes > input, .voice-form details.notes > .input-row { display: block; margin-top: 4px; }
 .voice-form details.notes > .input-row { display: flex; }
+/* Sarvam agent card: WhatsApp during the call */
+.wa-block { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--neutral-200, #e5e7eb); }
+.wa-block h3 { margin: 0; font-size: 15px; }
+.wa-block .card-head { margin-bottom: 4px; }
+ul.plain-list.wa-sends { margin: 10px 0; font-size: 13px; }
+.wa-block .voice-form { margin-top: 8px; }
+.wa-block dl.kv { display: block; }
+.wa-block dl.kv dt { margin-top: 10px; font-weight: 600; }
+.wa-block dl.kv dd { margin: 2px 0 0; }
+.code-block { margin: 4px 0; padding: 8px 10px; background: var(--neutral-100, #f5f5f4); border-radius: 8px; font: 12px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }

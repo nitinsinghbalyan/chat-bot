@@ -40,6 +40,8 @@ export interface SarvamSellerConfig {
   /** Only when this seller's agent sits in another org or workspace than SARVAM_ORG_ID / SARVAM_WORKSPACE_ID. */
   orgId?: string;
   workspaceId?: string;
+  /** The AiSensy API campaign for WhatsApp sends during this agent's calls; blank = AISENSY_CAMPAIGN (src/whatsapp.ts). */
+  waCampaign?: string;
 }
 
 export const sarvamSetting = (slug: string) => `sarvam:${slug}`;
@@ -66,6 +68,7 @@ export function readSarvamConfig(db: Pick<ChatDb, "getSetting">, slug: string): 
       callback: v.callback === true,
       orgId: typeof v.orgId === "string" && ID_RE.test(v.orgId) ? v.orgId : undefined,
       workspaceId: typeof v.workspaceId === "string" && ID_RE.test(v.workspaceId) ? v.workspaceId : undefined,
+      waCampaign: typeof v.waCampaign === "string" && v.waCampaign.trim() ? v.waCampaign.trim().slice(0, 100) : undefined,
     };
   } catch {
     return null;
@@ -100,10 +103,12 @@ export function cleanSarvamForm(b: Record<string, unknown>): { config: SarvamSel
   const orgId = s("orgId") || undefined;
   const workspaceId = s("workspaceId") || undefined;
   if ((orgId && !ID_RE.test(orgId)) || (workspaceId && !ID_RE.test(workspaceId))) errors.push("The org or workspace ID has characters it can't have.");
+  const waCampaign = s("waCampaign") || undefined;
+  if (waCampaign && (waCampaign.includes("/") || waCampaign.length > 100)) errors.push("The AiSensy campaign name can't have '/' and must be under 100 characters.");
   const callback = b.callback === "on" || b.callback === true;
   if (callback && !connectionId) errors.push("Call me back needs the connection ID (Sarvam: Settings → Telephony connections).");
   if (callback && !version) errors.push("Call me back needs a committed version number (Sarvam's outbound API asks for one).");
-  return { config: errors.length ? null : { appId, version, connectionId, agentPhone, web: b.web === "on" || b.web === true, callback, orgId, workspaceId }, errors };
+  return { config: errors.length ? null : { appId, version, connectionId, agentPhone, web: b.web === "on" || b.web === true, callback, orgId, workspaceId, waCampaign }, errors };
 }
 
 /** A call as Sarvam reports it, from any source, in one shape. */
@@ -284,6 +289,11 @@ export class Sarvam {
         .filter(([, v]) => str(v, 300))
         .slice(0, 20)
         .map(([k, v]) => [k.replace(/_/g, " "), /mobile|phone|contact/i.test(k) && normalizeMobile(str(v)) ? maskMobile(str(v)) : str(v, 300)]),
+      // What the agent sent on WhatsApp during the call (src/whatsapp.ts).
+      ...this.d.db.waSendsFor(call.interactionId).map((w) => [
+        "WhatsApp",
+        `${w.status === "failed" ? "Not sent" : w.status === "dry_run" ? "Not sent (WhatsApp off)" : "Sent"} ${new Date(w.createdAt).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" })}: ${w.data.products.map((p) => p.title).join(", ")} (PDF)`,
+      ]),
     ].map(([label, value]) => ({ label, value }));
     const lines = turns.length ? turns : [{ buyer: "", reply: "(no conversation: the call did not connect or nobody spoke)" }];
     lines.forEach((t, i) =>
